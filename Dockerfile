@@ -10,7 +10,7 @@ RUN set -eux \
       *) echo "Unknown TLSTYPE ${TLSTYPE}"; exit 1 ;; \
     esac \
  && DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt-get -qqy --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io update \
- && DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt-get -qqy --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io install ${SSLPKG} build-essential bzip2 bash rsync zlib1g-dev libbrotli-dev autoconf autoconf-archive flex automake gettext libidn-dev autopoint texinfo gperf ca-certificates wget git pkg-config libpsl-dev libidn2-dev libluajit-5.1-dev libgpgme-dev libpcre2-dev
+ && DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt-get -qqy --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io install ${SSLPKG} build-essential bzip2 bash rsync zlib1g-dev cmake autoconf autoconf-archive flex automake gettext libidn-dev autopoint texinfo gperf ca-certificates wget git pkg-config libpsl-dev libidn2-dev libluajit-5.1-dev libgpgme-dev libpcre2-dev
 RUN set -eux \
  && cd /tmp \
  && if [ $TLSTYPE = nss ]; then \
@@ -29,6 +29,13 @@ RUN set -eux \
       cp -a /lib/x86_64-linux-gnu/libplc4.so* /usr/local/lib/; \
       cp -a /lib/x86_64-linux-gnu/libplds4.so* /usr/local/lib/; \
     fi
+RUN cd /tmp \
+ && wget https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz -O brotli-1.2.1.tar.gz \
+ && echo '98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f  brotli-1.2.1.tar.gz' | sha256sum --check \
+ && tar xf brotli-1.2.1.tar.gz \
+ && cmake -S brotli-1.2.1 -B brotli-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DBROTLI_BUILD_TOOLS=OFF -DBROTLI_DISABLE_TESTS=ON \
+ && cmake --build brotli-build --parallel $(nproc) \
+ && cmake --install brotli-build
 RUN cd /tmp \
  && wget https://github.com/vapier/ncompress/archive/c576364d691df490ec1841d028c7bece2b523c58.tar.gz -O ncompress.tar.gz \
  && echo '4ffc3de25ac0ba2e76684e0b300502db8bba931de99a8a0d9dc0533d1efd4f2a  ncompress.tar.gz' | sha256sum --check \
