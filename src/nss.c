@@ -1453,7 +1453,7 @@ pkp_pin_peer_pubkey (CERTCertificate *cert, const char *pinnedpubkey)
 }
 
 bool
-ssl_check_certificate (int fd, const char *host)
+ssl_check_certificate (int fd, const char *host, bool for_dns _GL_UNUSED)
 {
   struct nss_transport_context *ctx = fd_transport_context (fd);
   CERTCertificate *cert = NULL;

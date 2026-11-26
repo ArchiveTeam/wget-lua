@@ -96,13 +96,6 @@ as that of the covered work.  */
 struct iri dummy_iri;
 #endif
 
-#ifdef HAVE_LIBCARES
-#include <ares.h>
-ares_channel ares;
-#else
-void *ares;
-#endif
-
 struct options opt;
 
 /* defined in version.c */
@@ -305,12 +298,28 @@ static struct cmdline_option option_data[] =
     { "cut-dirs", 0, OPT_VALUE, "cutdirs", -1 },
     { "debug", 'd', OPT_BOOLEAN, "debug", -1 },
     { "default-page", 0, OPT_VALUE, "defaultpage", -1 },
+    { "defer-subnets", 0, OPT_VALUE, "defersubnets", -1 },
     { "delete-after", 0, OPT_BOOLEAN, "deleteafter", -1 },
     { "directories", 0, OPT_BOOLEAN, "dirstruct", -1 },
     { "directory-prefix", 'P', OPT_VALUE, "dirprefix", -1 },
     { "dns-cache", 0, OPT_BOOLEAN, "dnscache", -1 },
 #ifdef HAVE_LIBCARES
+    IF_SSL ( "dns-check-certificate", 0, OPT_BOOLEAN, "dnscheckcertificate", -1 )
+    { "dns-edns", 0, OPT_BOOLEAN, "dnsedns", -1 },
+    { "dns-edns-fallback", 0, OPT_BOOLEAN, "dnsednsfallback", -1 },
+    { "dns-edns-option", 0, OPT_VALUE, "dnsednsoption", -1 },
+    { "dns-request-flags", 0, OPT_VALUE, "dnsrequestflags", -1 },
+    { "dns-resolver-ip-policy", 0, OPT_VALUE, "dnsresolverippolicy", -1 },
+    { "dns-resolver-policy", 0, OPT_VALUE, "dnsresolverpolicy", -1 },
+    { "dns-search", 0, OPT_BOOLEAN, "dnssearch", -1 },
     { "dns-servers", 0, OPT_VALUE, "dnsservers", -1 },
+    { "dns-bootstrap-servers", 0, OPT_VALUE, "dnsbootstrapservers", -1 },
+    { "dns-bootstrap-policy", 0, OPT_VALUE, "dnsbootstrappolicy", -1 },
+    { "dns-tcp", 0, OPT_BOOLEAN, "dnstcp", -1 },
+    { "dns-tcp-fallback", 0, OPT_BOOLEAN, "dnstcpfallback", -1 },
+    { "doh-header", 0, OPT_VALUE, "dohheader", -1 },
+    { "doh-keep-alive", 0, OPT_BOOLEAN, "dohkeepalive", -1 },
+    { "doh-method", 0, OPT_VALUE, "dohmethod", -1 },
 #endif
     { "dns-timeout", 0, OPT_VALUE, "dnstimeout", -1 },
     { "domains", 'D', OPT_VALUE, "domains", -1 },
@@ -405,6 +414,7 @@ static struct cmdline_option option_data[] =
     { "post-data", 0, OPT_VALUE, "postdata", -1 },
     { "post-file", 0, OPT_VALUE, "postfile", -1 },
     { "prefer-family", 0, OPT_VALUE, "preferfamily", -1 },
+    { "prefer-subnets", 0, OPT_VALUE, "prefersubnets", -1 },
 #ifdef HAVE_METALINK
     { "preferred-location", 0, OPT_VALUE, "preferredlocation", -1 },
 #endif
@@ -449,6 +459,7 @@ static struct cmdline_option option_data[] =
     { "save-headers", 0, OPT_BOOLEAN, "saveheaders", -1 },
     IF_SSL ( "secure-protocol", 0, OPT_VALUE, "secureprotocol", -1 )
     { "server-response", 'S', OPT_BOOLEAN, "serverresponse", -1 },
+    { "shuffle-dns", 0, OPT_BOOLEAN, "shuffledns", -1 },
     { "span-hosts", 'H', OPT_BOOLEAN, "spanhosts", -1 },
     { "spider", 0, OPT_BOOLEAN, "spider", -1 },
     { "start-pos", 0, OPT_VALUE, "startpos", -1 },
@@ -488,6 +499,10 @@ static struct cmdline_option option_data[] =
     { "warc-dedup-min-size", 0, OPT_VALUE, "warcdedupminsize", -1 },
     { "warc-dedup-url-agnostic", 0, OPT_BOOLEAN, "warcdedupurlagnostic", -1 },
     { "warc-digests", 0, OPT_BOOLEAN, "warcdigests", -1 },
+#ifdef HAVE_LIBCARES
+    { "warc-dns-request-response", 0, OPT_BOOLEAN, "warcdnsrequestresponse", -1 },
+    { "warc-dns-resource", 0, OPT_BOOLEAN, "warcdnsresource", -1 },
+#endif
     { "warc-file", 0, OPT_VALUE, "warcfile", -1 },
     { "warc-header", 0, OPT_VALUE, "warcheader", -1 },
     { "warc-keep-log", 0, OPT_BOOLEAN, "warckeeplog", -1 },
@@ -724,7 +739,46 @@ Download:\n"),
   -T,  --timeout=SECONDS           set all timeout values to SECONDS\n"),
 #ifdef HAVE_LIBCARES
     N_("\
-       --dns-servers=ADDRESSES     list of DNS servers to query (comma separated)\n"),
+       --dns-servers=ADDRESSES     comma-separated DNS servers (bare IP, dns://, udp://,\n\
+                                     tcp://, http://, https://, or tls://)\n"),
+    N_("\
+       --dns-resolver-policy=POLICY  when to try the next resolver (default,\n\
+                                     first-positive, collect-all)\n"),
+    N_("\
+       --dns-resolver-ip-policy=POLICY  when to try the next IP of a DoH or DoT\n\
+                                     resolver (default, first-positive, collect-all)\n"),
+    N_("\
+       --dns-request-flags=LIST    set DNS flags (rd, ad, cd, aa, tc, ra, dns:N)\n\
+                                     and EDNS flags (do, co, de, edns:N)\n\
+                                     use prefix no- to clear a flag\n"),
+    N_("\
+       --dns-edns-option=LIST      send EDNS CODE[:HEX] or clear a code with prefix no-\n"),
+    N_("\
+       --no-dns-edns               send DNS queries without EDNS\n"),
+    N_("\
+       --no-dns-edns-fallback      disable retrying without EDNS after a DNS format error\n"),
+    N_("\
+       --no-dns-search             disable search domains for ordinary DNS queries\n"),
+    N_("\
+       --dns-tcp                   use TCP for raw DNS queries\n"),
+    N_("\
+       --no-dns-tcp-fallback       disable retrying UDP over TCP after a truncated DNS\n\
+                                     reply or DNS cookie challenges\n"),
+    N_("\
+       --dns-bootstrap-servers=ADDRESSES  DNS servers to use for DoH/DoT bootstrap\n"),
+    N_("\
+       --dns-bootstrap-policy=POLICY  when to try the next bootstrap DNS server\n\
+                                     (default, first-positive, collect-all)\n"),
+#ifdef HAVE_SSL
+    N_("\
+       --no-dns-check-certificate  don't validate DoH/DoT server certificates\n"),
+#endif
+    N_("\
+       --doh-header=STRING         add STRING to the DoH HTTP headers\n"),
+    N_("\
+       --doh-method=METHOD         DoH method to use (GET or POST)\n"),
+    N_("\
+       --no-doh-keep-alive         disable DoH keep-alive\n"),
     N_("\
        --bind-dns-address=ADDRESS  bind DNS resolver to ADDRESS (hostname or IP) on local host\n"),
     N_("\
@@ -736,6 +790,10 @@ Download:\n"),
 #endif
     N_("\
        --accept-subnets=SUBNETS    list of subnets and IP to accept (comma separated)\n"),
+    N_("\
+       --defer-subnets=SUBNETS     list of subnets and IP to defer (comma separated)\n"),
+    N_("\
+       --prefer-subnets=SUBNETS    list of subnets and IP to prefer (comma separated)\n"),
     N_("\
        --reject-subnets=SUBNETS    list of subnets and IP to reject (comma separated)\n"),
     N_("\
@@ -765,6 +823,8 @@ Download:\n"),
        --limit-rate=RATE           limit download rate to RATE\n"),
     N_("\
        --rotate-dns                use a different IP for each request.\n"),
+    N_("\
+       --shuffle-dns               shuffle the order of resolved IP addresses\n"),
     N_("\
        --no-dns-cache              disable caching DNS lookups\n"),
     N_("\
@@ -1037,6 +1097,12 @@ WARC options:\n"),
     N_("\
        --warc-dedup-min-size=NUMBER     minimum payload size to perform deduplication\n\
                                           (default number of 100)\n"),
+#ifdef HAVE_LIBCARES
+    N_("\
+       --warc-dns-request-response      store DNS/DoH/DoT request/response records in WARC\n"),
+    N_("\
+       --no-warc-dns-resource           do not store DNS resource records in WARC\n"),
+#endif
 #if defined(HAVE_LIBZ) || defined(HAVE_ZSTD)
     N_("\
        --no-warc-compression            do not compress WARC files with GZIP\n"),
@@ -2281,14 +2347,28 @@ only if outputting to a regular file.\n"));
     }
 
   if (opt.accept_subnets
-      && !init_user_subnets_list ("ACCEPT", opt.accept_subnets))
+      && !init_user_subnets_list (SUBNET_LIST_ACCEPT, opt.accept_subnets))
     {
       fprintf (stderr, _("Invalid entry in --accept-subnets.\n"));
       exit (WGET_EXIT_GENERIC_ERROR);
     }
 
+  if (opt.defer_subnets
+      && !init_user_subnets_list (SUBNET_LIST_DEFER, opt.defer_subnets))
+    {
+      fprintf (stderr, _("Invalid entry in --defer-subnets.\n"));
+      exit (WGET_EXIT_GENERIC_ERROR);
+    }
+
+  if (opt.prefer_subnets
+      && !init_user_subnets_list (SUBNET_LIST_PREFER, opt.prefer_subnets))
+    {
+      fprintf (stderr, _("Invalid entry in --prefer-subnets.\n"));
+      exit (WGET_EXIT_GENERIC_ERROR);
+    }
+
   if (opt.reject_subnets
-      && !init_user_subnets_list ("REJECT", opt.reject_subnets))
+      && !init_user_subnets_list (SUBNET_LIST_REJECT, opt.reject_subnets))
     {
       fprintf (stderr, _("Invalid entry in --reject-subnets.\n"));
       exit (WGET_EXIT_GENERIC_ERROR);
@@ -2298,110 +2378,8 @@ only if outputting to a regular file.\n"));
     init_reserved_ips ();
 
 #ifdef HAVE_LIBCARES
-  if (opt.bind_dns_address || opt.dns_servers || opt.host_lookups || opt.hosts_file || opt.resolvconf_file)
-    {
-      if (ares_library_init (ARES_LIB_INIT_ALL))
-        {
-          fprintf (stderr, _("Failed to init libcares\n"));
-          exit (WGET_EXIT_GENERIC_ERROR);
-        }
-
-      if (opt.host_lookups || opt.hosts_file || opt.resolvconf_file)
-        {
-          struct ares_options options;
-          int optmask = 0;
-
-          if (opt.host_lookups)
-            {
-              char lookups[10] = "";
-              int i;
-
-              for (i = 0; opt.host_lookups[i]; i++)
-                {
-                  char *lookup_c;
-
-                  if (strlen (lookups) == 9)
-                    {
-                      fprintf (stderr, _("Up to 9 options supported in --host-lookups\n"));
-                      exit (WGET_EXIT_GENERIC_ERROR);
-                    }
-
-                  if (strcasecmp (opt.host_lookups[i], "dns") == 0)
-                    lookup_c = "b";
-                  else if (strcasecmp (opt.host_lookups[i], "hosts") == 0)
-                    lookup_c = "f";
-                  else
-                    {
-                      fprintf (stderr, _("Unsupported --host-lookups option\n"));
-                      exit (WGET_EXIT_GENERIC_ERROR);
-                    }
-
-                  strcat (lookups, lookup_c);
-                }
-
-              optmask = optmask | ARES_OPT_LOOKUPS;
-              options.lookups = lookups;
-            }
-
-          if (opt.resolvconf_file)
-            {
-              optmask = optmask | ARES_OPT_RESOLVCONF;
-              options.resolvconf_path = opt.resolvconf_file;
-            }
-
-          if (opt.hosts_file)
-            {
-              optmask = optmask | ARES_OPT_HOSTS_FILE;
-              options.hosts_path = opt.hosts_file;
-            }
-
-	        if (ares_init_options (&ares, &options, optmask) != ARES_SUCCESS)
-            {
-              fprintf (stderr, _("Failed to init c-ares channel with options\n"));
-              exit (WGET_EXIT_GENERIC_ERROR);
-            }
-        }
-      else if (ares_init (&ares) != ARES_SUCCESS)
-        {
-          fprintf (stderr, _("Failed to init c-ares channel\n"));
-          exit (WGET_EXIT_GENERIC_ERROR);
-        }
-
-      if (opt.bind_dns_address)
-        {
-          struct in_addr a4;
-#ifdef ENABLE_IPV6
-          struct in6_addr a6;
-#endif
-
-          if (inet_pton (AF_INET, opt.bind_dns_address, &a4) == 1)
-            {
-              ares_set_local_ip4 (ares, ntohl (a4.s_addr));
-            }
-#ifdef ENABLE_IPV6
-          else if (inet_pton (AF_INET6, opt.bind_dns_address, &a6) == 1)
-            {
-              ares_set_local_ip6 (ares, (unsigned char *) &a6);
-            }
-#endif
-          else
-            {
-              fprintf (stderr, _("Failed to parse IP address '%s'\n"), opt.bind_dns_address);
-              exit (WGET_EXIT_GENERIC_ERROR);
-            }
-        }
-
-      if (opt.dns_servers)
-        {
-          int result;
-
-          if ((result = ares_set_servers_csv (ares, opt.dns_servers)) != ARES_SUCCESS)
-            {
-              fprintf (stderr, _("Failed to set DNS server(s) '%s' (%d)\n"), opt.dns_servers, result);
-              exit (WGET_EXIT_GENERIC_ERROR);
-            }
-        }
-    }
+  if (!init_dns ())
+    exit (WGET_EXIT_GENERIC_ERROR);
 #endif
 
 #ifdef __VMS

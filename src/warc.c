@@ -1914,18 +1914,23 @@ warc_write_protocol (const char **protocol, const char *cipher_name)
    Returns true on success, false on error. */
 bool
 warc_write_request_record (const char *url, const char *timestamp_str,
-                           const char *record_uuid, const ip_address *ip,
-                           FILE *body, off_t payload_offset, const char **protocol,
+                           const char *record_id, const char *concurrent_to_id,
+                           const ip_address *ip, FILE *body, off_t payload_offset,
+                           const char *content_type, const char **protocol,
                            const char *cipher_name)
 {
+  if (content_type == NULL)
+    content_type = "application/http;msgtype=request";
+
   warc_write_start_record ();
   warc_write_header ("WARC-Type", "request");
   warc_write_header ("WARC-Target-URI", url);
-  warc_write_header ("Content-Type", "application/http;msgtype=request");
+  warc_write_header ("Content-Type", content_type);
   warc_write_date_header (timestamp_str);
-  warc_write_header ("WARC-Record-ID", record_uuid);
+  warc_write_header ("WARC-Record-ID", record_id);
   warc_write_ip_header (ip);
   warc_write_header ("WARC-Warcinfo-ID", warc_current_warcinfo_uuid_str);
+  warc_write_header ("WARC-Concurrent-To", concurrent_to_id);
   if (!warc_write_protocol (protocol, cipher_name))
     warc_write_ok = false;
   if (opt.warc_item_name != NULL)
@@ -2020,13 +2025,18 @@ warc_write_revisit_record (const char *url, const char *timestamp_str,
                            const char *payload_digest_decoded,
                            const char *refers_to, const char *refers_to_target_uri,
                            const char *refers_to_date, const ip_address *ip, FILE *body,
-                           const char **protocol, const char *cipher_name)
+                           const char **protocol, const char *cipher_name,
+                           const char *record_id)
 {
   char revisit_uuid [48];
   char block_digest[BASE32_LENGTH(SHA1_DIGEST_SIZE) + 1 + 5];
   char sha1_res_block[SHA1_DIGEST_SIZE];
 
-  warc_uuid_str (revisit_uuid, sizeof (revisit_uuid));
+  if (record_id == NULL)
+    {
+      warc_uuid_str (revisit_uuid, sizeof (revisit_uuid));
+      record_id = revisit_uuid;
+    }
 
   rewind (body);
   sha1_stream (body, sha1_res_block);
@@ -2034,7 +2044,7 @@ warc_write_revisit_record (const char *url, const char *timestamp_str,
 
   warc_write_start_record ();
   warc_write_header ("WARC-Type", "revisit");
-  warc_write_header ("WARC-Record-ID", revisit_uuid);
+  warc_write_header ("WARC-Record-ID", record_id);
   warc_write_header ("WARC-Warcinfo-ID", warc_current_warcinfo_uuid_str);
   warc_write_header ("WARC-Concurrent-To", concurrent_to_uuid);
   if (!warc_write_protocol (protocol, cipher_name))
@@ -2084,32 +2094,43 @@ warc_write_response_record (const char *url, const char *timestamp_str,
                             FILE *body, off_t payload_offset, const char *mime_type,
                             int response_code, const char *redirect_location,
                             char *sha1_res_payload, char *sha1_res_payload_decoded,
-                            const char **protocol,
-                            const char *cipher_name)
+                            const char *content_type, const char **protocol,
+                            const char *cipher_name, const char *record_id)
 {
+  bool http_response = strncasecmp (protocol[0], "http/", 5) == 0;
   char block_digest[BASE32_LENGTH(SHA1_DIGEST_SIZE) + 1 + 5];
   char payload_digest[BASE32_LENGTH(SHA1_DIGEST_SIZE) + 1 + 5];
   char payload_digest_decoded[BASE32_LENGTH(SHA1_DIGEST_SIZE) + 1 + 5];
-  char sha1_res_block[SHA1_DIGEST_SIZE] = {0};
+  char sha1_res_block[SHA1_DIGEST_SIZE];
   char response_uuid [48];
   const char *date;
   off_t offset;
   bool write_revisit;
   bool luahooks_revisit_malloc = false;
 
-  if (sha1_res_payload == NULL)
+  if (content_type == NULL)
+    content_type = "application/http;msgtype=response";
+
+  if (record_id == NULL)
     {
-      warc_write_ok = false;
-      return false;
+      warc_uuid_str (response_uuid, sizeof (response_uuid));
+      record_id = response_uuid;
     }
 
-  if (sha1_res_payload_decoded != NULL)
-    warc_base32_sha1_digest (sha1_res_payload_decoded, payload_digest_decoded,
-                             sizeof (payload_digest_decoded));
-  else
-    payload_digest_decoded[0] = '\0';
+  if (http_response)
+    {
+      if (sha1_res_payload == NULL)
+        {
+          warc_write_ok = false;
+          return false;
+        }
 
-  if (opt.warc_digests_enabled || !opt.warc_dedup_disable)
+      if (sha1_res_payload_decoded != NULL)
+        warc_base32_sha1_digest (sha1_res_payload_decoded, payload_digest_decoded,
+                                 sizeof (payload_digest_decoded));
+    }
+
+  if (http_response && (opt.warc_digests_enabled || !opt.warc_dedup_disable))
     {
       /* Calculate the block and payload digests. */
       rewind (body);
@@ -2134,7 +2155,7 @@ warc_write_response_record (const char *url, const char *timestamp_str,
 
               xfree(revisit_cdx);
               luahooks_revisit_malloc = true;
-            }  
+            }
           }
 
           if (rec_existing != NULL)
@@ -2184,8 +2205,9 @@ warc_write_response_record (const char *url, const char *timestamp_str,
                   warc_base32_sha1_digest (sha1_res_payload, payload_digest, sizeof(payload_digest));
                   result = warc_write_revisit_record (url, timestamp_str,
                              concurrent_to_uuid, payload_digest,
-                             payload_digest_decoded, rec_existing->uuid,
-                             rec_existing->uri, rec_existing->date, ip, body,protocol, cipher_name);
+                             sha1_res_payload_decoded != NULL ? payload_digest_decoded : NULL,
+                             rec_existing->uuid, rec_existing->uri, rec_existing->date, ip, body,
+                             protocol, cipher_name, record_id);
                   if (luahooks_revisit_malloc == true) xfree(rec_existing);
                   return result;
                 }
@@ -2200,15 +2222,7 @@ warc_write_response_record (const char *url, const char *timestamp_str,
         }
     }
 
-  if (sha1_res_block == NULL)
-    {
-      warc_write_ok = false;
-      return false;
-    }
-
   /* Not a revisit, just store the record. */
-
-  warc_uuid_str (response_uuid, sizeof (response_uuid));
 
   if (fseeko (warc_current_file, 0L, SEEK_END) != 0)
     {
@@ -2225,7 +2239,7 @@ warc_write_response_record (const char *url, const char *timestamp_str,
 
   warc_write_start_record ();
   warc_write_header ("WARC-Type", "response");
-  warc_write_header ("WARC-Record-ID", response_uuid);
+  warc_write_header ("WARC-Record-ID", record_id);
   warc_write_header ("WARC-Warcinfo-ID", warc_current_warcinfo_uuid_str);
   warc_write_header ("WARC-Concurrent-To", concurrent_to_uuid);
   if (!warc_write_protocol (protocol, cipher_name))
@@ -2233,30 +2247,37 @@ warc_write_response_record (const char *url, const char *timestamp_str,
   warc_write_header ("WARC-Target-URI", url);
   date = warc_write_date_header (timestamp_str);
   warc_write_ip_header (ip);
-  warc_write_header ("WARC-Block-Digest", block_digest);
-  warc_write_header ("WARC-Payload-Digest", payload_digest);
-  warc_write_header ("X-Wget-AT-Decoded-Payload-Digest", payload_digest_decoded);
   if (opt.warc_item_name != NULL)
     warc_write_header ("X-Wget-AT-Project-Item-Name", opt.warc_item_name);
-  warc_write_header ("Content-Type", "application/http;msgtype=response");
+  if (http_response && (opt.warc_digests_enabled || !opt.warc_dedup_disable))
+    {
+      warc_write_header ("WARC-Block-Digest", block_digest);
+      warc_write_header ("WARC-Payload-Digest", payload_digest);
+      warc_write_header ("X-Wget-AT-Decoded-Payload-Digest",
+                         sha1_res_payload_decoded != NULL ? payload_digest_decoded : NULL);
+    }
+  else
+    warc_write_digest_headers (body, payload_offset);
+  warc_write_header ("Content-Type", content_type);
   warc_write_block_from_file (body);
   warc_write_end_record ();
 
   /* Store the WARC record in the hash table for deduplication if enabled. */
-  if (!opt.warc_dedup_disable)
-    store_warc_record (url, date, response_uuid, sha1_res_payload);
+  if (http_response && !opt.warc_dedup_disable)
+    store_warc_record (url, date, record_id, sha1_res_payload);
 
   if (fclose (body) != 0)
     warc_write_ok = false;
 
   xfree (date);
 
-  if (warc_write_ok && opt.warc_cdx_enabled)
+  if (http_response && warc_write_ok && opt.warc_cdx_enabled)
     {
       /* Add this record to the CDX. */
       warc_write_cdx_record (url, timestamp_str, mime_type, response_code,
-      payload_digest, redirect_location, offset, warc_current_filename,
-      response_uuid);
+                             (opt.warc_digests_enabled || !opt.warc_dedup_disable)
+                             ? payload_digest : NULL,
+                             redirect_location, offset, warc_current_filename, record_id);
     }
 
   return warc_write_ok;

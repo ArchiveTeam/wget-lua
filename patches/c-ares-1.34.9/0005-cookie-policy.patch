@@ -1,0 +1,117 @@
+--- a/include/ares.h
++++ b/include/ares.h
+@@ -240,6 +240,7 @@
+ #define ARES_FLAG_NO_DFLT_SVR (1 << 9)
+ #define ARES_FLAG_DNS0x20     (1 << 10)
+ #define ARES_FLAG_NOEDNSFALLBACK (1 << 11)
++#define ARES_FLAG_NOAUTOCOOKIE   (1 << 13)
+ 
+ /* Option mask values */
+ #define ARES_OPT_FLAGS           (1 << 0)
+--- a/src/lib/ares_process.c
++++ b/src/lib/ares_process.c
+@@ -1095,6 +1095,7 @@
+   ares_dns_record_t *rdnsrec = NULL;
+   ares_status_t      status;
+   ares_bool_t        is_cached = ARES_FALSE;
++  ares_bool_t        retry_cookie = ARES_FALSE;
+ 
+   /* UDP can have 0-byte messages, drop them to the ground */
+   if (alen == 0) {
+@@ -1146,9 +1147,8 @@
+     goto cleanup;
+   }
+ 
+-  /* Validate DNS cookie in response. This function may need to requeue the
+-   * query. */
+-  if (ares_cookie_validate(query, rdnsrec, conn, now, requeue)
++  /* Check cookie before maybe retrying. */
++  if (ares_cookie_validate(query, rdnsrec, conn, now, &retry_cookie)
+       != ARES_SUCCESS) {
+     /* Drop response and return */
+     status = ARES_SUCCESS;
+@@ -1156,6 +1156,10 @@
+   }
+   if (channel->raw_dns_cb != NULL && query->callback != server_probe_cb)
+     channel->raw_dns_cb(channel->raw_dns_cb_data, conn->fd, abuf, alen, 0);
++  if (retry_cookie) {
++    ares_requeue_query(query, now, ARES_SUCCESS, ARES_FALSE, NULL, requeue);
++    goto cleanup;
++  }
+ 
+   /* At this point we know we've received an answer for this query, so we should
+    * remove it from the connection's queue so we can possibly invalidate the
+@@ -1163,6 +1167,13 @@
+    * something new.  */
+   ares_llist_node_destroy(query->node_queries_to_conn);
+   query->node_queries_to_conn = NULL;
++
++  /* Retrying would send the same fixed cookie. */
++  if (channel->fixed_cookie_cb != NULL &&
++      ares_dns_record_get_rcode(rdnsrec) == ARES_RCODE_BADCOOKIE) {
++    end_query(channel, server, query, ARES_EBADRESP, NULL, requeue);
++    goto cleanup;
++  }
+ 
+   /* There are old servers that don't understand EDNS at all, then some servers
+    * that have non-compliant implementations.  Lets try to detect this sort
+--- a/src/lib/ares_cookie.c
++++ b/src/lib/ares_cookie.c
+@@ -302,7 +302,7 @@
+ 
+   /* If there is no OPT record, then EDNS isn't supported, and therefore
+    * cookies can't be supported */
+-  if (rr == NULL) {
++  if (rr == NULL || (server->channel->flags & ARES_FLAG_NOAUTOCOOKIE)) {
+     return ARES_SUCCESS;
+   }
+ 
+@@ -370,7 +370,7 @@
+ ares_status_t ares_cookie_validate(ares_query_t            *query,
+                                    const ares_dns_record_t *dnsresp,
+                                    ares_conn_t *conn, const ares_timeval_t *now,
+-                                   ares_array_t **requeue)
++                                   ares_bool_t *retry)
+ {
+   ares_server_t           *server = conn->server;
+   ares_cookie_t           *cookie = &server->cookie;
+@@ -380,6 +380,11 @@
+   const unsigned char     *req_cookie;
+   size_t                   req_cookie_len;
+ 
++  if (server->channel->fixed_cookie_cb != NULL) {
++    return server->channel->fixed_cookie_cb(dnsreq, dnsresp) ? ARES_SUCCESS
++                                                            : ARES_EBADRESP;
++  }
++
+   resp_cookie = ares_dns_cookie_fetch(dnsresp, &resp_cookie_len);
+ 
+   /* Invalid cookie length, drop */
+@@ -425,14 +430,8 @@
+       query->using_tcp = ARES_TRUE;
+     }
+ 
+-    /* Resend the request, hopefully it will work the next time as we should
+-     * have recorded a server cookie */
+-    ares_requeue_query(query, now, ARES_SUCCESS,
+-                       ARES_FALSE /* Don't increment try count */, NULL,
+-                       requeue);
+-
+-    /* Parent needs to drop this response */
+-    return ARES_EBADRESP;
++    *retry = ARES_TRUE;
++    return ARES_SUCCESS;
+   }
+ 
+   /* We've got a response with a server cookie, and we've done all the
+--- a/src/lib/ares_private.h
++++ b/src/lib/ares_private.h
+@@ -780,7 +780,7 @@
+                                    const ares_dns_record_t *dnsresp,
+                                    ares_conn_t             *conn,
+                                    const ares_timeval_t    *now,
+-                                   ares_array_t           **requeue);
++                                   ares_bool_t             *retry);
+ 
+ ares_status_t ares_channel_threading_init(ares_channel_t *channel);
+ void          ares_channel_threading_destroy(ares_channel_t *channel);

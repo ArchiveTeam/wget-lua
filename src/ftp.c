@@ -277,7 +277,7 @@ init_control_ssl_connection (int csock, struct url *u, bool *using_control_secur
           fd_close (csock);
           return CONSSLERR;
         }
-      else if (!ssl_check_certificate (csock, u->host))
+      else if (!ssl_check_certificate (csock, u->host, false))
         {
           fd_close (csock);
           return VERIFCERTERR;
@@ -432,7 +432,7 @@ getftp (struct url *u, struct url *original_url,
 
       /* First: Establish the control connection.  */
 
-      csock = connect_to_host (host, port);
+      csock = connect_to_host (host, port, NULL);
       if (csock == E_HOST)
           return HOSTERR;
       else if (csock < 0)
@@ -1562,7 +1562,7 @@ Error in server response, closing control connection.\n"));
       else
         logputs (LOG_NOTQUIET, "Resuming SSL session in data connection.\n");
 
-      if (!ssl_check_certificate (dtsock, u->host))
+      if (!ssl_check_certificate (dtsock, u->host, false))
         {
           fd_close (csock);
           fd_close (dtsock);

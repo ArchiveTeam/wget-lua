@@ -112,7 +112,7 @@ sockaddr_set_data (struct sockaddr *sa, const ip_address *ip, int port)
    you're not interested in one or the other information, pass NULL as
    the pointer.  */
 
-static void
+void
 sockaddr_get_data (const struct sockaddr *sa, ip_address *ip, int *port)
 {
   switch (sa->sa_family)
@@ -260,6 +260,13 @@ connect_with_timeout (int fd, const struct sockaddr *addr, socklen_t addrlen,
 int
 connect_to_ip (const ip_address *ip, int port, const char *print)
 {
+  return connect_to_ip_bound (ip, port, print, NULL);
+}
+
+int
+connect_to_ip_bound (const ip_address *ip, int port, const char *print,
+                     const ip_address *bind_ip)
+{
   struct sockaddr_storage ss;
   struct sockaddr *sa = (struct sockaddr *)&ss;
   int sock;
@@ -355,7 +362,16 @@ connect_to_ip (const ip_address *ip, int port, const char *print)
          for POST, we should also set SO_SNDBUF here.  */
     }
 
-  if (opt.bind_address)
+  if (bind_ip != NULL)
+    {
+      struct sockaddr_storage bind_ss;
+      struct sockaddr *bind_sa = (struct sockaddr *)&bind_ss;
+
+      sockaddr_set_data (bind_sa, bind_ip, 0);
+      if (bind (sock, bind_sa, sockaddr_size (bind_sa)) < 0)
+        goto err;
+    }
+  else if (opt.bind_address)
     {
       /* Bind the client side of the socket to the requested
          address.  */
@@ -408,12 +424,15 @@ connect_to_ip (const ip_address *ip, int port, const char *print)
    DNS until connecting to one of them succeeds.  */
 
 int
-connect_to_host (const char *host, int port)
+connect_to_host (const char *host, int port, struct connect_context *result)
 {
   int i, start, end;
   int sock;
 
   struct address_list *al = lookup_host (host, 0);
+
+  if (result != NULL)
+    result->dns_record_id[0] = '\0';
 
  retry:
   if (!al)
@@ -432,6 +451,9 @@ connect_to_host (const char *host, int port)
       if (sock >= 0)
         {
           /* Success. */
+          if (result != NULL)
+            memcpy (result->dns_record_id, address_list_dns_record_id_at (al, i),
+                    sizeof (result->dns_record_id));
           address_list_set_connected (al);
           address_list_release (al);
           return sock;
@@ -586,32 +608,10 @@ socket_ip_address (int sock, ip_address *ip, int endpoint)
   if (ret < 0)
     return false;
 
-  memset(ip, 0, sizeof(ip_address));
-  ip->family = sockaddr->sa_family;
-  switch (sockaddr->sa_family)
-    {
-#ifdef ENABLE_IPV6
-    case AF_INET6:
-      {
-        struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&storage;
-        ip->data.d6 = sa6->sin6_addr;
-#ifdef HAVE_SOCKADDR_IN6_SCOPE_ID
-        ip->ipv6_scope = sa6->sin6_scope_id;
-#endif
-        DEBUGP (("conaddr is: %s\n", print_address (ip)));
-        return true;
-      }
-#endif
-    case AF_INET:
-      {
-        struct sockaddr_in *sa = (struct sockaddr_in *)&storage;
-        ip->data.d4 = sa->sin_addr;
-        DEBUGP (("conaddr is: %s\n", print_address (ip)));
-        return true;
-      }
-    default:
-      abort ();
-    }
+  xzero (*ip);
+  sockaddr_get_data (sockaddr, ip, NULL);
+  DEBUGP (("conaddr is: %s\n", print_address (ip)));
+  return true;
 }
 
 /* Get the socket family of connection on FD and store

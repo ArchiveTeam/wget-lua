@@ -35,7 +35,7 @@ as that of the covered work.  */
 bool ssl_init (void);
 void ssl_cleanup (void);
 bool ssl_connect_wget (int, const char *, int *);
-bool ssl_check_certificate (int, const char *);
+bool ssl_check_certificate (int fd, const char *host, bool for_dns);
 const char *ssl_get_cipher_name (int);
 enum secure_protocol ssl_get_protocol (int);
 

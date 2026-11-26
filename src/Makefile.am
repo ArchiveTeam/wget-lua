@@ -38,12 +38,12 @@ EXTRA_DIST = css.l css.c css_.c build_info.c.in build_info.c
 
 bin_PROGRAMS = wget
 wget_SOURCES = connect.c convert.c cookies.c ftp.c	\
-		css_.c css-url.c	\
+		css_.c css-url.c dns-message.c dns-secure.c	\
 		ftp-basic.c ftp-ls.c hash.c host.c hsts.c html-parse.c html-url.c	\
 		http.c init.c log.c main.c netrc.c progress.c ptimer.c	\
 		recur.c res.c retr.c spider.c url.c warc.c luahooks.c \
 		utils.c exits.c build_info.c	\
-		css-url.h css-tokens.h connect.h convert.h cookies.h	\
+		css-url.h css-tokens.h connect.h convert.h cookies.h dns.h	\
 		ftp.h hash.h host.h hsts.h  html-parse.h html-url.h	\
 		http.h init.h log.h luahooks.h netrc.h	\
 		options.h progress.h ptimer.h recur.h res.h retr.h	\

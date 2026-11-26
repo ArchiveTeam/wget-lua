@@ -1,0 +1,53 @@
+--- a/src/lib/ares_private.h
++++ b/src/lib/ares_private.h
+@@ -178,6 +178,7 @@
+   size_t        try_count; /* Number of times we tried this query already. */
+   size_t        cookie_try_count; /* Attempt count for cookie resends */
+   ares_bool_t   using_tcp;
++  ares_bool_t   send_attempted; /* Do retries over a new UDP return port. */
+   ares_status_t error_status;
+   size_t        timeouts;   /* number of timeouts we saw for this request */
+   ares_bool_t   no_retries; /* do not perform any additional retries, this is
+--- a/src/lib/ares_process.c
++++ b/src/lib/ares_process.c
+@@ -1496,7 +1496,11 @@
+   ares_conn_t       *conn;
+ 
+   if (query->using_tcp) {
+-    return server->tcp_conn;
++    conn = server->tcp_conn;
++    if (conn && (conn->flags & ARES_CONN_FLAG_NONEW)) {
++      return NULL;
++    }
++    return conn;
+   }
+ 
+   /* Fetch existing UDP connection */
+@@ -1517,7 +1521,7 @@
+    * counter must not be used here or a single transient failure would evict
+    * every (including healthy) connection to the server and spawn a new socket
+    * per query. */
+-  if (conn->flags & ARES_CONN_FLAG_NONEW) {
++  if (query->send_attempted || (conn->flags & ARES_CONN_FLAG_NONEW)) {
+     return NULL;
+   }
+ 
+@@ -1705,6 +1709,7 @@
+   }
+ 
+   /* Write the query */
++  query->send_attempted = ARES_TRUE;
+   status = ares_conn_query_write(conn, query, now);
+ 
+   /* Writing runs application code too: ares_conn_query_write() reaches the
+--- a/src/lib/ares_close_sockets.c
++++ b/src/lib/ares_close_sockets.c
+@@ -86,7 +86,7 @@
+     ares_htable_asvp_get_direct(channel->connnode_by_socket, conn->fd));
+   ares_htable_asvp_remove(channel->connnode_by_socket, conn->fd);
+ 
+-  if (conn->flags & ARES_CONN_FLAG_TCP) {
++  if (server->tcp_conn == conn) {
+     server->tcp_conn = NULL;
+   }
+ 

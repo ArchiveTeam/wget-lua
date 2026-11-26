@@ -589,7 +589,10 @@ luahooks_lookup_host (const char *host)
       /* The lookup_host function can return an alternative hostname or IP. */
       const char *ret = lua_tostring (lua, -1);
       if (ret == NULL)
-        return NULL;
+        {
+          lua_pop (lua, 1);
+          return NULL;
+        }
 
       /* Copy to the buffer. */
       size_t ret_l = lua_strlen(lua, -1) + 1;

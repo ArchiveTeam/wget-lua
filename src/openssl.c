@@ -1062,7 +1062,7 @@ pkp_pin_peer_pubkey (X509* cert, const char *pinnedpubkey)
    warns the user about any problems with the certificate.  */
 
 bool
-ssl_check_certificate (int fd, const char *host)
+ssl_check_certificate (int fd, const char *host, bool for_dns)
 {
   X509 *cert;
   GENERAL_NAMES *subjectAltNames;
@@ -1294,9 +1294,10 @@ ssl_check_certificate (int fd, const char *host)
   X509_free (cert);
 
  no_cert:
-  if (opt.check_cert == CHECK_CERT_ON && !success)
-    logprintf (LOG_NOTQUIET, _("\
-To connect to %s insecurely, use `--no-check-certificate'.\n"),
+  if (opt.check_cert == CHECK_CERT_ON && !success && pinsuccess)
+    logprintf (LOG_NOTQUIET, for_dns
+               ? _("To connect to %s insecurely, use `--no-dns-check-certificate'.\n")
+               : _("To connect to %s insecurely, use `--no-check-certificate'.\n"),
                quotearg_style (escape_quoting_style, host));
 
   /* never return true if pinsuccess fails */

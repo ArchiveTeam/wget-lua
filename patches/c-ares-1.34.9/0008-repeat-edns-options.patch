@@ -1,0 +1,102 @@
+--- a/include/ares_dns_record.h
++++ b/include/ares_dns_record.h
+@@ -942,6 +942,11 @@
+                                                const unsigned char *val,
+                                                size_t               val_len);
+ 
++/* Allow for multiple EDNS options of the same type to be included. */
++CARES_EXTERN ares_status_t ares_dns_rr_set_opt_ex(
++  ares_dns_rr_t *dns_rr, ares_dns_rr_key_t key, unsigned short opt,
++  const unsigned char *val, size_t val_len, ares_bool_t append);
++
+ /*! Delete the option for the RR by id
+  *
+  *  \param[in] dns_rr   Pointer to resource record
+--- a/src/lib/record/ares_dns_private.h
++++ b/src/lib/record/ares_dns_private.h
+@@ -52,7 +52,8 @@
+                                               ares_dns_multistring_t *strs);
+ ares_status_t        ares_dns_rr_set_opt_own(ares_dns_rr_t    *dns_rr,
+                                              ares_dns_rr_key_t key, unsigned short opt,
+-                                             unsigned char *val, size_t val_len);
++                                             unsigned char *val, size_t val_len,
++                                             ares_bool_t append);
+ ares_status_t        ares_dns_record_rr_prealloc(ares_dns_record_t *dnsrec,
+                                                  ares_dns_section_t sect, size_t cnt);
+ ares_dns_rr_t       *ares_dns_get_opt_rr(ares_dns_record_t *rec);
+--- a/src/lib/record/ares_dns_record.c
++++ b/src/lib/record/ares_dns_record.c
+@@ -1366,7 +1366,8 @@
+ 
+ ares_status_t ares_dns_rr_set_opt_own(ares_dns_rr_t    *dns_rr,
+                                       ares_dns_rr_key_t key, unsigned short opt,
+-                                      unsigned char *val, size_t val_len)
++                                      unsigned char *val, size_t val_len,
++                                      ares_bool_t append)
+ {
+   ares_array_t     **options;
+   ares_dns_optval_t *optptr = NULL;
+@@ -1391,7 +1392,7 @@
+     return ARES_ENOMEM;
+   }
+ 
+-  cnt = ares_array_len(*options);
++  cnt = append ? 0 : ares_array_len(*options);
+   for (idx = 0; idx < cnt; idx++) {
+     optptr = ares_array_at(*options, idx);
+     if (optptr == NULL) {
+@@ -1425,6 +1426,13 @@
+                                   unsigned short opt, const unsigned char *val,
+                                   size_t val_len)
+ {
++  return ares_dns_rr_set_opt_ex(dns_rr, key, opt, val, val_len, ARES_FALSE);
++}
++
++ares_status_t ares_dns_rr_set_opt_ex(ares_dns_rr_t *dns_rr, ares_dns_rr_key_t key,
++                                     unsigned short opt, const unsigned char *val,
++                                     size_t val_len, ares_bool_t append)
++{
+   unsigned char *temp = NULL;
+   ares_status_t  status;
+ 
+@@ -1448,7 +1456,7 @@
+     return ARES_EFORMERR;
+   }
+ 
+-  status = ares_dns_rr_set_opt_own(dns_rr, key, opt, temp, val_len);
++  status = ares_dns_rr_set_opt_own(dns_rr, key, opt, temp, val_len, append);
+   if (status != ARES_SUCCESS) {
+     ares_free(temp);
+   }
+--- a/src/lib/record/ares_dns_parse.c
++++ b/src/lib/record/ares_dns_parse.c
+@@ -515,7 +515,8 @@
+       }
+     }
+ 
+-    status = ares_dns_rr_set_opt_own(rr, ARES_RR_OPT_OPTIONS, opt, val, len);
++    status = ares_dns_rr_set_opt_own(rr, ARES_RR_OPT_OPTIONS, opt, val, len,
++                                     ARES_TRUE);
+     if (status != ARES_SUCCESS) {
+       ares_free(val);
+       return status;
+@@ -609,7 +610,8 @@
+       }
+     }
+ 
+-    status = ares_dns_rr_set_opt_own(rr, ARES_RR_SVCB_PARAMS, opt, val, len);
++    status = ares_dns_rr_set_opt_own(rr, ARES_RR_SVCB_PARAMS, opt, val, len,
++                                     ARES_FALSE);
+     if (status != ARES_SUCCESS) {
+       ares_free(val);
+       return status;
+@@ -661,7 +663,8 @@
+       }
+     }
+ 
+-    status = ares_dns_rr_set_opt_own(rr, ARES_RR_HTTPS_PARAMS, opt, val, len);
++    status = ares_dns_rr_set_opt_own(rr, ARES_RR_HTTPS_PARAMS, opt, val, len,
++                                     ARES_FALSE);
+     if (status != ARES_SUCCESS) {
+       ares_free(val);
+       return status;

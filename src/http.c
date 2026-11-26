@@ -97,9 +97,6 @@ static struct cookie_jar *wget_cookie_jar;
 #define TEXTXHTML_S "application/xhtml+xml"
 #define TEXTCSS_S "text/css"
 
-/* Lowercased request HTTP protocol. */
-#define REQUEST_PROTOCOL "http/1.1"
-
 /* Some status code validation macros: */
 #define H_10X(x)        (((x) >= 100) && ((x) < 200))
 #define H_20X(x)        (((x) >= 200) && ((x) < 300))
@@ -141,10 +138,6 @@ static struct cookie_jar *wget_cookie_jar;
 #define HTTP_STATUS_UNAVAILABLE           503
 #define HTTP_STATUS_GATEWAY_TIMEOUT       504
 
-enum rp {
-  rel_none, rel_name, rel_value, rel_both
-};
-
 struct request {
   const char *method;
   char *arg;
@@ -162,7 +155,7 @@ struct request {
    the request) because it will not be freed.  ARG will be freed by
    request_free.  */
 
-static struct request *
+struct request *
 request_new (const char *method, char *arg)
 {
   struct request *req = xnew0 (struct request);
@@ -256,7 +249,7 @@ request_remove_header (struct request *req, const char *name)
                          rel_value);
    */
 
-static void
+void
 request_set_header (struct request *req, const char *name, const char *value,
                     enum rp release_policy)
 {
@@ -310,7 +303,7 @@ request_set_header (struct request *req, const char *name, const char *value,
    request_set_user_header (req, "Foo: bar") works just like
    request_set_header (req, "Foo", "bar").  */
 
-static void
+void
 request_set_user_header (struct request *req, const char *header)
 {
   const char *name, *p;
@@ -334,22 +327,25 @@ request_set_user_header (struct request *req, const char *header)
 } while (0)
 
 /* Construct the request and write it to FD using fd_write.
-   If warc_tmp is set to a file pointer, the request string will
+   Send BODY with the headers and return header length when sending succeeded.
+   If warc_tmp is set to a file pointer, the request including the body will
    also be written to that file.
    If REQUEST_HEADERS_OUT is not NULL, store the request header string
    in *REQUEST_HEADERS_OUT. */
 
-static int
-request_send (const struct request *req, int fd, FILE *warc_tmp,
+int
+request_send (const struct request *req, int fd, const unsigned char *body,
+              size_t body_length, FILE *warc_tmp,
               char **request_headers_out)
 {
   char *request_string, *p;
-  int i, size, write_error;
+  size_t size, length;
+  int i, write_error;
 
   /* Count the request size. */
   size = 0;
 
-  /* METHOD " " ARG " " "HTTP/1.0" "\r\n" */
+  /* METHOD " " ARG " " "HTTP/1.1" "\r\n" */
   size += strlen (req->method) + 1 + strlen (req->arg) + 1 + 8 + 2;
 
   for (i = 0; i < req->hcount; i++)
@@ -359,10 +355,14 @@ request_send (const struct request *req, int fd, FILE *warc_tmp,
       size += strlen (hdr->name) + 2 + strlen (hdr->value) + 2;
     }
 
-  /* "\r\n\0" */
-  size += 3;
-
-  p = request_string = xmalloc (size);
+  size += 2;  /* "\r\n". */
+  if (size > INT_MAX || body_length > INT_MAX - size)
+    {
+      errno = EOVERFLOW;
+      return -1;
+    }
+  length = size + body_length;
+  p = request_string = xmalloc (length + 1);
 
   /* Generate the request. */
 
@@ -382,8 +382,8 @@ request_send (const struct request *req, int fd, FILE *warc_tmp,
       *p++ = '\r', *p++ = '\n';
     }
 
-  *p++ = '\r', *p++ = '\n', *p++ = '\0';
-  assert (p - request_string == size);
+  *p++ = '\r', *p++ = '\n', *p = '\0';
+  assert ((size_t) (p - request_string) == size);
 
 #undef APPEND
 
@@ -391,23 +391,29 @@ request_send (const struct request *req, int fd, FILE *warc_tmp,
 
   /* Send the request to the server. */
 
-  write_error = fd_write (fd, request_string, size - 1, -1);
+  if (body_length)
+    memcpy (p, body, body_length);
+  write_error = fd_write (fd, request_string, length, -1);
   if (write_error < 0)
     logprintf (LOG_VERBOSE, _("Failed writing HTTP request: %s.\n"),
                fd_errstr (fd));
   else if (warc_tmp != NULL)
     {
       /* Write a copy of the data to the WARC record. */
-      int warc_tmp_written = fwrite (request_string, 1, size - 1, warc_tmp);
-      if (warc_tmp_written != size - 1)
+      if (fwrite (request_string, 1, length, warc_tmp) != length)
         write_error = -2;
     }
 
   if (request_headers_out != NULL)
-    *request_headers_out = request_string;
+    {
+      *p = '\0';
+      *request_headers_out = request_string;
+    }
   else
     xfree (request_string);
 
+  if (write_error > 0)
+    return (int) size;
   return write_error;
 }
 
@@ -415,7 +421,7 @@ request_send (const struct request *req, int fd, FILE *warc_tmp,
    It is safe to call it with a valid pointer to a NULL pointer.
    It is not safe to call it with an invalid or NULL pointer.  */
 
-static void
+void
 request_free (struct request **req_ref)
 {
   int i;
@@ -598,7 +604,7 @@ response_head_terminator (const char *start, const char *peeked, int peeklen)
    is read and an empty request is returned, so that the remaining
    data can be treated as body.  */
 
-static char *
+char *
 read_http_response_head (int fd)
 {
   return fd_read_hunk (fd, response_head_terminator, 512,
@@ -635,7 +641,7 @@ struct response {
    constituent header lines for fast retrieval using
    resp_header_*.  */
 
-static struct response *
+struct response *
 resp_new (char *head)
 {
   char *hdr;
@@ -706,7 +712,7 @@ resp_new (char *head)
    If you only care about one header, use resp_header_get instead of
    this function.  */
 
-static int
+int
 resp_header_locate (const struct response *resp, const char *name, int start,
                     const char **begptr, const char **endptr)
 {
@@ -786,7 +792,7 @@ resp_header_copy (const struct response *resp, const char *name,
 /* Return the value of header named NAME in RESP, allocated with
    malloc.  If such a header does not exist in RESP, return NULL.  */
 
-static char *
+char *
 resp_header_strdup (const struct response *resp, const char *name)
 {
   const char *b, *e;
@@ -803,7 +809,7 @@ resp_header_strdup (const struct response *resp, const char *name)
    appears malformed.  The pointer to "reason-phrase" message is
    returned in *MESSAGE.  */
 
-static int
+int
 resp_status (const struct response *resp, char **message, const char **http_protocol)
 {
   int status;
@@ -853,7 +859,9 @@ resp_status (const struct response *resp, char **message, const char **http_prot
         *http_protocol = "http/1.0";
       else
         {
-          http_version = strtod (strdupdelim (http_p, p), NULL);
+          char *version = strdupdelim (http_p, p);
+          http_version = strtod (version, NULL);
+          xfree (version);
           snprintf(http_version_s, 5, "%.2f", http_version);
           if (strcmp (http_version_s, "0.90") == 0)
              *http_protocol = "http/0.9";
@@ -890,7 +898,7 @@ resp_status (const struct response *resp, char **message, const char **http_prot
    It is safe to call it with a valid pointer to a NULL pointer.
    It is not safe to call it with a invalid or NULL pointer.  */
 
-static void
+void
 resp_free (struct response **resp_ref)
 {
   struct response *resp = *resp_ref;
@@ -964,6 +972,29 @@ http_parse_raw_headers (const char *raw_headers, char **status_line_out)
   resp_free (&resp);
   xfree (raw_copy);
   return head;
+}
+
+/* Format a Host header value.  In particular:
+
+   - Broken server-side software often doesn't recognize the PORT
+     argument, so we must generate "Host: www.server.com" instead of
+     "Host: www.server.com:80" (and likewise for https port).
+
+   - IPv6 addresses contain ":", so "Host: 3ffe:8100:200:2::2:1234"
+     becomes ambiguous and needs to be rewritten as "Host:
+     [3ffe:8100:200:2::2]:1234".  */
+
+char *
+http_format_host_header (const struct url *u)
+{
+  /* Formats arranged for hfmt[add_port][add_squares].  */
+  static const char *hfmt[][2] = {
+    { "%s", "[%s]" }, { "%s:%d", "[%s]:%d" }
+  };
+  int add_port = u->port != scheme_default_port (u->scheme);
+  int add_squares = strchr (u->host, ':') != NULL;
+
+  return aprintf (hfmt[add_port][add_squares], u->host, u->port);
 }
 
 /* Print a single line of response, the characters [b, e).  We tried
@@ -1485,6 +1516,7 @@ static struct {
      requests.  (That practice is peculiar for HTTP, but it is a
      useful optimization.)  */
   bool authorized;
+  char dns_record_id[48];
 
 #ifdef ENABLE_NTLM
   /* NTLM data of the current connection.  */
@@ -1515,7 +1547,8 @@ invalidate_persistent (void)
    If a previous connection was persistent, it is closed. */
 
 static void
-register_persistent (const char *host, int port, int fd, bool ssl)
+register_persistent (const char *host, int port, int fd, bool ssl,
+                     const char *dns_record_id)
 {
   if (pconn_active)
     {
@@ -1541,6 +1574,10 @@ register_persistent (const char *host, int port, int fd, bool ssl)
   pconn.port = port;
   pconn.ssl = ssl;
   pconn.authorized = false;
+  if (dns_record_id != NULL)
+    memcpy (pconn.dns_record_id, dns_record_id, sizeof (pconn.dns_record_id));
+  else
+    pconn.dns_record_id[0] = '\0';
 
   DEBUGP (("Registered socket %d for persistent reuse.\n", fd));
 }
@@ -1550,7 +1587,8 @@ register_persistent (const char *host, int port, int fd, bool ssl)
 
 static bool
 persistent_available_p (const char *host, int port, bool ssl,
-                        bool *host_lookup_failed)
+                        bool *host_lookup_failed,
+                        struct connect_context *result)
 {
   /* First, check whether a persistent connection is active at all.  */
   if (!pconn_active)
@@ -1578,7 +1616,7 @@ persistent_available_p (const char *host, int port, bool ssl,
          admittedly unconventional optimization does not contradict
          HTTP and works well with popular server software.  */
 
-      bool found;
+      int pos;
       ip_address ip;
       struct address_list *al;
 
@@ -1606,16 +1644,22 @@ persistent_available_p (const char *host, int port, bool ssl,
           return false;
         }
 
-      found = address_list_contains (al, &ip);
+      pos = address_list_pos_for_ip (al, &ip);
+      if (pos >= 0 && result != NULL)
+        memcpy (result->dns_record_id, address_list_dns_record_id_at (al, pos),
+                sizeof (result->dns_record_id));
       address_list_release (al);
 
-      if (!found)
+      if (pos < 0)
         return false;
 
       /* The persistent connection's peer address was found among the
          addresses HOST resolved to; therefore, pconn.sock is in fact
          already talking to HOST -- no need to reconnect.  */
     }
+  else if (result != NULL)
+    memcpy (result->dns_record_id, pconn.dns_record_id,
+            sizeof (result->dns_record_id));
 
   /* Finally, check whether the connection is still open.  This is
      important because most servers implement liberal (short) timeout
@@ -1840,8 +1884,7 @@ read_response_body (struct http_stat *hs, int sock, FILE *fp, wgint contlen,
                                                sha1_no_transfer_encoding,
                                                hs->warc_payload_decoding != ENC_INVALID
                                                ? sha1_no_content_encoding : NULL,
-                                               warc_protocol,
-                                               warc_cipher_name);
+                                               NULL, warc_protocol, warc_cipher_name, NULL);
           xfree (warc_url);
 
           /* warc_write_response_record has closed warc_tmp. */
@@ -2054,26 +2097,8 @@ initialize_request (const struct url *u, struct http_stat *hs, int *dt, struct u
     req = request_new (meth, meth_arg);
   }
 
-  /* Generate the Host header, HOST:PORT.  Take into account that:
-
-     - Broken server-side software often doesn't recognize the PORT
-       argument, so we must generate "Host: www.server.com" instead of
-       "Host: www.server.com:80" (and likewise for https port).
-
-     - IPv6 addresses contain ":", so "Host: 3ffe:8100:200:2::2:1234"
-       becomes ambiguous and needs to be rewritten as "Host:
-       [3ffe:8100:200:2::2]:1234".  */
-  {
-    /* Formats arranged for hfmt[add_port][add_squares].  */
-    static const char *hfmt[][2] = {
-      { "%s", "[%s]" }, { "%s:%d", "[%s]:%d" }
-    };
-    int add_port = u->port != scheme_default_port (u->scheme);
-    int add_squares = strchr (u->host, ':') != NULL;
-    request_set_header (req, "Host",
-                        aprintf (hfmt[add_port][add_squares], u->host, u->port),
-                        rel_value);
-  }
+  /* Generate the Host header, HOST:PORT. */
+  request_set_header (req, "Host", http_format_host_header (u), rel_value);
 
   request_set_header (req, "Referer", hs->referer, rel_none);
   if (*dt & SEND_NOCACHE)
@@ -2240,7 +2265,7 @@ establish_connection (const struct url *u, const struct url **conn_ref,
                       char **proxyauth,
                       struct request **req_ref, bool *using_ssl,
                       bool inhibit_keep_alive,
-                      int *sock_ref)
+                      int *sock_ref, struct connect_context *result)
 {
   bool host_lookup_failed = false;
   int sock = *sock_ref;
@@ -2249,6 +2274,9 @@ establish_connection (const struct url *u, const struct url **conn_ref,
   struct response *resp;
   int write_error;
   int statcode;
+
+  if (result != NULL)
+    result->dns_record_id[0] = '\0';
 
   if (! inhibit_keep_alive)
     {
@@ -2268,7 +2296,7 @@ establish_connection (const struct url *u, const struct url **conn_ref,
 #else
                                   0,
 #endif
-                                  &host_lookup_failed))
+                                  &host_lookup_failed, result))
         {
           int family = socket_family (pconn.socket, ENDPOINT_PEER);
           sock = pconn.socket;
@@ -2305,7 +2333,7 @@ establish_connection (const struct url *u, const struct url **conn_ref,
 
   if (sock < 0)
     {
-      sock = connect_to_host (conn->host, conn->port);
+      sock = connect_to_host (conn->host, conn->port, result);
       if (sock == E_HOST)
         return HOSTERR;
       else if (sock < 0)
@@ -2335,7 +2363,7 @@ establish_connection (const struct url *u, const struct url **conn_ref,
                               aprintf ("%s:%d", u->host, u->port),
                               rel_value);
 
-          write_error = request_send (connreq, sock, 0, NULL);
+          write_error = request_send (connreq, sock, NULL, 0, NULL, NULL);
           request_free (&connreq);
           if (write_error < 0)
             {
@@ -2398,7 +2426,7 @@ establish_connection (const struct url *u, const struct url **conn_ref,
               CLOSE_INVALIDATE (sock);
               return CONSSLERR;
             }
-          else if (!ssl_check_certificate (sock, u->host))
+          else if (!ssl_check_certificate (sock, u->host, false))
             {
               CLOSE_INVALIDATE (sock);
               return VERIFCERTERR;
@@ -3413,8 +3441,10 @@ gethttp (const struct url *u, struct url *original_url, struct http_stat *hs,
   FILE *warc_tmp = NULL;
   char warc_timestamp_str [21];
   char warc_request_uuid [48];
+  struct connect_context conn_context = {0};
   ip_address warc_ip_buf, *warc_ip = NULL;
   off_t warc_payload_offset = -1;
+  const char *dns_record_id = NULL;
 
   /* Whether this connection will be kept alive after the HTTP request
      is done. */
@@ -3523,14 +3553,25 @@ gethttp (const struct url *u, struct url *original_url, struct http_stat *hs,
     keep_alive = false;
 
   {
-    uerr_t conn_err = establish_connection (u, &conn, hs, proxy, &proxyauth, &req,
-                                            &using_ssl, inhibit_keep_alive, &sock);
+    struct connect_context *dns_context = NULL;
+    uerr_t conn_err;
+
+    if (warc_enabled && proxy == NULL
+        && (opt.warc_dns_resource || opt.warc_dns_request_response))
+      dns_context = &conn_context;
+    conn_err = establish_connection (u, &conn, hs, proxy, &proxyauth, &req,
+                                     &using_ssl, inhibit_keep_alive,
+                                     &sock, dns_context);
     if (conn_err != RETROK)
       {
         retval = conn_err;
         goto cleanup;
       }
   }
+
+  dns_record_id = NULL;
+  if (conn_context.dns_record_id[0] != '\0')
+    dns_record_id = conn_context.dns_record_id;
 
 #ifdef HAVE_SSL
   if (conn->scheme == SCHEME_HTTPS)
@@ -3568,7 +3609,7 @@ gethttp (const struct url *u, struct url *original_url, struct http_stat *hs,
 
   /* Send the request to server.  */
   xfree (hs->request_headers);
-  write_error = request_send (req, sock, warc_tmp, &hs->request_headers);
+  write_error = request_send (req, sock, NULL, 0, warc_tmp, &hs->request_headers);
   xfree (hs->response_headers);
   hs->response_headers = NULL;
   xfree (hs->request_body);
@@ -3639,9 +3680,10 @@ gethttp (const struct url *u, struct url *original_url, struct http_stat *hs,
       /* Create a request record and store it in the WARC file. */
       warc_url = url_string (u, URL_AUTH_SHOW);
       warc_result = warc_write_request_record (warc_url, warc_timestamp_str,
-                                               warc_request_uuid, warc_ip,
-                                               warc_tmp, warc_payload_offset,
-                                               warc_protocol,
+                                               warc_request_uuid,
+                                               dns_record_id,
+                                               warc_ip, warc_tmp, warc_payload_offset,
+                                               NULL, warc_protocol,
 #ifdef HAVE_SSL
                                                warc_cipher_name
 #else
@@ -4025,7 +4067,8 @@ gethttp (const struct url *u, struct url *original_url, struct http_stat *hs,
   if (keep_alive)
     /* The server has promised that it will not close the connection
        when we're done.  This means that we can register it.  */
-    register_persistent (conn->host, conn->port, sock, using_ssl);
+    register_persistent (conn->host, conn->port, sock, using_ssl,
+                         dns_record_id);
 
 #ifdef HAVE_METALINK
   /* We need to check for the Metalink data in the very first response

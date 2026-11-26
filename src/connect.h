@@ -39,8 +39,15 @@ as that of the covered work.  */
 enum {
   E_HOST = -100
 };
-int connect_to_host (const char *, int);
+struct connect_context
+{
+  char dns_record_id[48];
+};
+
+int connect_to_host (const char *, int, struct connect_context *);
 int connect_to_ip (const ip_address *, int, const char *);
+int connect_to_ip_bound (const ip_address *, int, const char *,
+                         const ip_address *);
 
 int bind_local (const ip_address *, int *);
 int accept_connection (int);
@@ -50,6 +57,7 @@ enum {
   ENDPOINT_PEER
 };
 bool socket_ip_address (int, ip_address *, int);
+void sockaddr_get_data (const struct sockaddr *, ip_address *, int *);
 int  socket_family (int sock, int endpoint);
 
 bool retryable_socket_connect_error (int);

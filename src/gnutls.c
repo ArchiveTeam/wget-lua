@@ -1050,7 +1050,7 @@ pkp_pin_peer_pubkey (gnutls_x509_crt_t cert, const char *pinnedpubkey)
     }
 
 bool
-ssl_check_certificate (int fd, const char *host)
+ssl_check_certificate (int fd, const char *host, bool for_dns _GL_UNUSED)
 {
   struct wgnutls_transport_context *ctx = fd_transport_context (fd);
 

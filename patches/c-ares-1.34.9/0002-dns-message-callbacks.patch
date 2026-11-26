@@ -1,0 +1,116 @@
+--- a/include/ares.h
++++ b/include/ares.h
+@@ -448,6 +448,18 @@
+ typedef void (*ares_callback_dnsrec)(void *arg, ares_status_t status,
+                                      size_t                   timeouts,
+                                      const ares_dns_record_t *dnsrec);
++/* Report the queued bytes, or zero for checked replies. */
++typedef void (*ares_raw_dns_callback)(void *arg, ares_socket_t socket,
++                                      const unsigned char *buf, size_t len,
++                                      size_t queued);
++/* Count thr written bytes, zero meaning the socket closed. */
++typedef void (*ares_dns_write_callback)(void *arg, ares_socket_t socket,
++                                        size_t count, ares_bool_t tcp,
++                                        const struct sockaddr *peer);
++CARES_EXTERN void ares_set_dns_message_callbacks(ares_channel_t *channel,
++                                                 ares_raw_dns_callback callback,
++                                                 ares_dns_write_callback write_cb,
++                                                 void *arg);
+ 
+ typedef void (*ares_host_callback)(void *arg, int status, int timeouts,
+                                    struct hostent *hostent);
+--- a/src/lib/ares_private.h
++++ b/src/lib/ares_private.h
+@@ -336,6 +336,9 @@
+    *  library is no longer holding pointers a reentrant callback could free.
+    *  See ares_deferred_cb_leave(). */
+   ares_array_t                       *server_state_queue;
++  ares_raw_dns_callback               raw_dns_cb;
++  ares_dns_write_callback             raw_write_cb;
++  void                               *raw_dns_cb_data;
+ 
+   /* TRUE if a reinit is pending.  Reinit spawns a thread to read the system
+    * configuration and then apply the configuration since configuration
+--- a/src/lib/ares_process.c
++++ b/src/lib/ares_process.c
+@@ -44,6 +44,17 @@
+ #include <fcntl.h>
+ #include <limits.h>
+ 
++static void server_probe_cb(void *arg, ares_status_t status, size_t timeouts,
++                            const ares_dns_record_t *dnsrec);
++
++void ares_set_dns_message_callbacks(ares_channel_t *channel,
++                                    ares_raw_dns_callback callback,
++                                    ares_dns_write_callback write_cb, void *arg)
++{
++  channel->raw_dns_cb = callback;
++  channel->raw_write_cb = write_cb;
++  channel->raw_dns_cb_data = arg;
++}
+ 
+ static ares_status_t process_write(ares_channel_t *channel,
+                                    ares_socket_t   write_fd);
+@@ -1143,6 +1154,8 @@
+     status = ARES_SUCCESS;
+     goto cleanup;
+   }
++  if (channel->raw_dns_cb != NULL && query->callback != server_probe_cb)
++    channel->raw_dns_cb(channel->raw_dns_cb_data, conn->fd, abuf, alen, 0);
+ 
+   /* At this point we know we've received an answer for this query, so we should
+    * remove it from the connection's queue so we can possibly invalidate the
+@@ -1541,6 +1554,7 @@
+   ares_server_t  *server  = conn->server;
+   ares_channel_t *channel = server->channel;
+   ares_status_t   status;
++  size_t         offset = ares_buf_len(conn->out_buf) + 2, len;
+ 
+   status = ares_cookie_apply(query->query, conn, now);
+   if (status != ARES_SUCCESS) {
+@@ -1552,6 +1566,11 @@
+   status = ares_dns_write_buf_tcp(query->query, conn->out_buf);
+   if (status != ARES_SUCCESS) {
+     return status;
++  }
++  if (channel->raw_dns_cb != NULL && query->callback != server_probe_cb) {
++    const unsigned char *buf = ares_buf_peek(conn->out_buf, &len);
++    channel->raw_dns_cb(channel->raw_dns_cb_data, conn->fd, buf + offset,
++                        len - offset, len);
+   }
+ 
+   /* Not pending a TFO write and not connected, so we can't even try to
+--- a/src/lib/ares_conn.c
++++ b/src/lib/ares_conn.c
+@@ -457,6 +457,19 @@
+                                            ARES_CONN_STATE_WRITE);
+   }
+ 
++  if (err == ARES_CONN_ERR_SUCCESS && channel->raw_write_cb != NULL) {
++    ares_bool_t tcp = (conn->flags & ARES_CONN_FLAG_TCP) != 0;
++    if (!tcp && *written != len) {
++      return ARES_CONN_ERR_FAILURE;
++    }
++    sa = (struct sockaddr *)&sa_storage;
++    salen = sizeof(sa_storage);
++    if (ares_conn_set_sockaddr(conn, sa, &salen) != ARES_SUCCESS) {
++      return ARES_CONN_ERR_FAILURE;
++    }
++    channel->raw_write_cb(channel->raw_dns_cb_data, conn->fd,
++                          *written + (tcp ? 0 : 2), tcp, sa);
++  }
+   return err;
+ }
+ 
+--- a/src/lib/ares_close_sockets.c
++++ b/src/lib/ares_close_sockets.c
+@@ -88,6 +88,9 @@
+ 
+   if (server->tcp_conn == conn) {
+     server->tcp_conn = NULL;
++  }
++  if (channel->raw_write_cb) {
++    channel->raw_write_cb(channel->raw_dns_cb_data, conn->fd, 0, ARES_FALSE, NULL);
+   }
+ 
+   /* Marked dead as soon as it is unlinked, before anything below can run

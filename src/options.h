@@ -104,12 +104,34 @@ struct options
 #ifdef HAVE_LIBCARES
   char *bind_dns_address;
   char *dns_servers;
+  char **dns_request_flags;     /* List of DNS and EDNS request flags. */
+  char **dns_edns_options;      /* List of EDNS options for the DNS request. */
+  bool dns_edns;                /* Use EDNS in the request. */
+  bool dns_edns_fallback;       /* Use the EDNS fallback in c-ares. */
+  bool dns_search;              /* Use DNS search domains. */
+  bool dns_tcp;                 /* Use TCP for ordinary DNS queries. */
+  bool dns_tcp_fallback;        /* Retry an UDP DNS query over TCP. */
+  enum dns_policy {
+    DNS_ANSWER_DEFAULT,
+    DNS_ANSWER_FIRST_POSITIVE,
+    DNS_ANSWER_COLLECT_ALL
+  } dns_resolver_policy,
+    dns_resolver_ip_policy,
+    dns_bootstrap_policy;
+  char *dns_bootstrap_servers;  /* DNS servers to bootstrap DoH/DoT servers. */
+  char **doh_headers;           /* User-defined headers for DoH requests. */
+  char *doh_method;             /* HTTP method for Doh requests. */
+# ifdef HAVE_SSL
+  int dns_check_cert;           /* Whether to validate DoH/DoT certs. */
+# endif
   char **host_lookups;          /* List of methods of host lookups */
   char *hosts_file;             /* Hosts file to use */
   char *resolvconf_file;        /* Resolv.conf file to use */
 #endif
 
   char **accept_subnets;        /* Accept these subnets and IPs. */
+  char **defer_subnets;         /* Defer these subnets and IPs. */
+  char **prefer_subnets;        /* Prefer these subnets and IPs. */
   char **reject_subnets;        /* Reject these subnets and IPs. */
   bool reject_reserved_subnets; /* Reject reserved IPs according to RFC6890. */
 
@@ -117,6 +139,7 @@ struct options
   char **exclude_domains;
   bool dns_cache;               /* whether we cache DNS lookups. */
   bool rotate_dns;              /* Whether the DNS address list should be rotated after each request.  */
+  bool shuffle_dns;             /* Whether the DNS address list should be shuffled after each lookup.  */
 
   char **follow_tags;           /* List of HTML tags to recursively follow. */
   char **ignore_tags;           /* List of HTML tags to ignore if recursing. */
@@ -136,6 +159,8 @@ struct options
   bool warc_compression_enabled;/* For GZIP compression. */
   bool warc_digests_enabled;    /* For SHA1 digests. */
   bool warc_cdx_enabled;        /* Create CDX files? */
+  bool warc_dns_request_response; /* Store DNS/DoH request/response records in WARC. */
+  bool warc_dns_resource;       /* Store DNS resource records in WARC. */
   bool warc_keep_log;           /* Store the log file in a WARC record. */
   char **warc_user_headers;     /* User-defined WARC header(s). */
   bool warc_compression_use_zstd;
@@ -166,6 +191,7 @@ struct options
   char *http_passwd;            /* HTTP password. */
   char **user_headers;          /* User-defined header(s). */
   bool http_keep_alive;         /* whether we use keep-alive */
+  bool doh_keep_alive;          /* whether DoH uses keep-alive */
 
   bool use_proxy;               /* Do we use proxy? */
   bool allow_cache;             /* Do we allow server-side caching? */

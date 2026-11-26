@@ -54,14 +54,24 @@ as that of the covered work.  */
 # define SET_H_ERRNO(err) WSASetLastError (err)
 #endif /* WINDOWS */
 
+#ifdef HAVE_LIBCARES
+# include <sys/select.h>
+#endif
 #include <errno.h>
 
+#include "c-strcase.h"
 #include "utils.h"
 #include "host.h"
+#include "dns.h"
 #include "url.h"
 #include "hash.h"
 #include "ptimer.h"
+#include "connect.h"
 #include "luahooks.h"
+#include "warc.h"
+#ifdef HAVE_SSL
+# include "ssl.h"
+#endif
 
 #ifndef NO_ADDRESS
 # define NO_ADDRESS NO_DATA
@@ -104,7 +114,8 @@ static struct reserved_subnet {
   { "192.0.2.0/24", "Documentation (TEST-NET-1)", "[RFC5737]", false, 0, 0, 0, 0, 0 },
   { "192.31.196.0/24", "AS112-v4", "[RFC7535]", false, 1, 1, 1, 1, 0 },
   { "192.52.193.0/24", "AMT", "[RFC7450]", false, 1, 1, 1, 1, 0 },
-  { "192.88.99.0/24", "6to4 Relay Anycast", "[RFC7526]", true, 1, 1, 1, 1, 0 },
+  { "192.88.99.0/24", "Deprecated (6to4 Relay Anycast)", "[RFC7526]", true, 1, 1, 1, 1, 0 },
+  { "192.88.99.2/32", "6a44-relay anycast address", "[RFC6751]", false, 1, 1, 1, 0, 0 },
   { "192.168.0.0/16", "Private-Use", "[RFC1918]", false, 1, 1, 1, 0, 0 },
   { "192.175.48.0/24", "Direct Delegation AS112 Service", "[RFC7534]", false, 1, 1, 1, 1, 0 },
   { "198.18.0.0/15", "Benchmarking", "[RFC2544]", false, 1, 1, 1, 0, 0 },
@@ -119,19 +130,23 @@ static struct reserved_subnet {
   { "64:ff9b::/96", "IPv4-IPv6 Translat.", "[RFC6052]", false, 1, 1, 1, 1, 0 },
   { "64:ff9b:1::/48", "IPv4-IPv6 Translat.", "[RFC8215]", false, 1, 1, 1, 0, 0 },
   { "100::/64", "Discard-Only Address Block", "[RFC6666]", false, 1, 1, 1, 0, 0 },
+  { "100:0:0:1::/64", "Dummy IPv6 Prefix", "[RFC9780]", false, 1, 0, 0, 0, 0 },
   { "2001::/23", "IETF Protocol Assignments", "[RFC2928]", false, 0, 0, 0, 0, 0 },
   { "2001::/32", "TEREDO", "[RFC4380][RFC8190]", false, 1, 1, 1, -1, 0 },
   { "2001:1::1/128", "Port Control Protocol Anycast", "[RFC7723]", false, 1, 1, 1, 1, 0 },
   { "2001:1::2/128", "Traversal Using Relays around NAT Anycast", "[RFC8155]", false, 1, 1, 1, 1, 0 },
+  { "2001:1::3/128", "DNS-SD Service Registration Protocol Anycast", "[RFC9665]", false, 1, 1, 1, 1, 0 },
   { "2001:2::/48", "Benchmarking", "[RFC5180][RFC Errata 1752]", false, 1, 1, 1, 0, 0 },
   { "2001:3::/32", "AMT", "[RFC7450]", false, 1, 1, 1, 1, 0 },
   { "2001:4:112::/48", "AS112-v6", "[RFC7535]", false, 1, 1, 1, 1, 0 },
-  { "2001:10::/28", "ORCHID", "[RFC4843]", true, 0, 0, 0, 0, 0 },
+  { "2001:10::/28", "Deprecated (previously ORCHID)", "[RFC4843]", true, 0, 0, 0, 0, 0 },
   { "2001:20::/28", "ORCHIDv2", "[RFC7343]", false, 1, 1, 1, 1, 0 },
   { "2001:30::/28", "Drone Remote ID Protocol Entity Tags (DETs) Prefix", "[RFC9374]", false, 1, 1, 1, 1, 0 },
   { "2001:db8::/32", "Documentation", "[RFC3849]", false, 0, 0, 0, 0, 0 },
   { "2002::/16", "6to4", "[RFC3056]", false, 1, 1, 1, -1, 0 },
   { "2620:4f:8000::/48", "Direct Delegation AS112 Service", "[RFC7534]", false, 1, 1, 1, 1, 0 },
+  { "3fff::/20", "Documentation", "[RFC9637]", false, 0, 0, 0, 0, 0 },
+  { "5f00::/16", "Segment Routing (SRv6) SIDs", "[RFC9602]", false, 1, 1, 1, 0, 0 },
   { "fc00::/7", "Unique-Local", "[RFC4193][RFC8190]", false, 1, 1, 1, 0, 0 },
   { "fe80::/10", "Link-Local Unicast", "[RFC4291]", false, 1, 1, 0, 0, 1 }
 #endif
@@ -158,17 +173,23 @@ typedef struct {
   subnet *subnets;
 } subnets_list;
 
-/* The reserved or user set accepted/rejected subnets. */
+/* The reserved or user set accepted/preferred/deferred/rejected subnets. */
 static subnets_list *reserved_subnets_list = NULL;
 static subnets_list *accepted_subnets_list = NULL;
+static subnets_list *preferred_subnets_list = NULL;
+static subnets_list *deferred_subnets_list = NULL;
 static subnets_list *rejected_subnets_list = NULL;
 
 /* Lists of IP addresses that result from running DNS queries.  See
    lookup_host for details.  */
-
+struct address_entry {
+  ip_address ip;
+  /* Record ID of the WARC text/dns or raw DNS bytes record. */
+  char dns_record_id[48];
+};
 struct address_list {
   int count;                    /* number of addresses */
-  ip_address *addresses;        /* pointer to the string of addresses */
+  struct address_entry *entries;
 
   int faulty;                   /* number of addresses known not to work. */
   bool connected;               /* whether we were able to connect to
@@ -194,44 +215,69 @@ const ip_address *
 address_list_address_at (const struct address_list *al, int pos)
 {
   assert (pos >= al->faulty && pos < al->count);
-  return al->addresses + pos;
+  return &al->entries[pos].ip;
 }
 
-/* Return true if AL contains IP, false otherwise.  */
 
+const char *
+address_list_dns_record_id_at (const struct address_list *al, int pos)
+{
+  assert (pos >= 0 && pos < al->count);
+  /* The record ID has length 0 when the address has no DNS WARC record. */
+  return al->entries[pos].dns_record_id;
+}
 
+static bool
+ip_address_equal (const ip_address *a, const ip_address *b)
+{
+  if (a->family != b->family)
+    return false;
+  if (a->family == AF_INET)
+    return a->data.d4.s_addr == b->data.d4.s_addr;
+#ifdef ENABLE_IPV6
+  if (a->family == AF_INET6)
+    return
+#ifdef HAVE_SOCKADDR_IN6_SCOPE_ID
+      a->ipv6_scope == b->ipv6_scope &&
+#endif
+      IN6_ARE_ADDR_EQUAL (&a->data.d6, &b->data.d6);
+#endif
+
+  abort ();
+}
+
+/* Find the position of an IP in an address list. This is useful when the
+   IP needs to be later matched with an entry in the address list it came
+   from. */
+int
+address_list_pos_for_ip (const struct address_list *al, const ip_address *ip)
+{
+  for (int i = 0; i < al->count; i++)
+    if (ip_address_equal (&al->entries[i].ip, ip))
+      return i;
+
+  return -1;
+}
+
+/* Check if an address list contains a certain IP. */
 bool
 address_list_contains (const struct address_list *al, const ip_address *ip)
 {
-  int i;
-  switch (ip->family)
-    {
-    case AF_INET:
-      for (i = 0; i < al->count; i++)
-        {
-          ip_address *cur = al->addresses + i;
-          if (cur->family == AF_INET
-              && (cur->data.d4.s_addr == ip->data.d4.s_addr))
-            return true;
-        }
-      return false;
-#ifdef ENABLE_IPV6
-    case AF_INET6:
-      for (i = 0; i < al->count; i++)
-        {
-          ip_address *cur = al->addresses + i;
-          if (cur->family == AF_INET6
-#ifdef HAVE_SOCKADDR_IN6_SCOPE_ID
-              && cur->ipv6_scope == ip->ipv6_scope
-#endif
-              && IN6_ARE_ADDR_EQUAL (&cur->data.d6, &ip->data.d6))
-            return true;
-        }
-      return false;
-#endif /* ENABLE_IPV6 */
-    default:
-      abort ();
-    }
+  return address_list_pos_for_ip (al, ip) >= 0;
+}
+
+static struct address_list *
+address_list_new (int count)
+{
+  struct address_list *al;
+
+  assert (count > 0);
+
+  al = xnew0 (struct address_list);
+  al->entries = xnew0_array (struct address_entry, count);
+  al->count = count;
+  al->refcount = 1;
+  return al;
 }
 
 /* Mark the INDEXth element of AL as faulty, so that the next time
@@ -289,7 +335,7 @@ address_list_from_addrinfo (const struct addrinfo *ai)
   struct address_list *al;
   const struct addrinfo *ptr;
   int cnt;
-  ip_address *ip;
+  struct address_entry *entry;
 
   cnt = 0;
   for (ptr = ai; ptr != NULL ; ptr = ptr->ai_next)
@@ -298,37 +344,32 @@ address_list_from_addrinfo (const struct addrinfo *ai)
   if (cnt == 0)
     return NULL;
 
-  al = xnew0 (struct address_list);
-  al->addresses = xnew_array (ip_address, cnt);
-  al->count     = cnt;
-  al->refcount  = 1;
+  al = address_list_new (cnt);
 
-  ip = al->addresses;
+  entry = al->entries;
   for (ptr = ai; ptr != NULL; ptr = ptr->ai_next)
     if (ptr->ai_family == AF_INET6)
       {
         const struct sockaddr_in6 *sin6 =
           (const struct sockaddr_in6 *)ptr->ai_addr;
-        ip->family = AF_INET6;
-        ip->data.d6 = sin6->sin6_addr;
+        entry->ip.family = AF_INET6;
+        entry->ip.data.d6 = sin6->sin6_addr;
 #ifdef HAVE_SOCKADDR_IN6_SCOPE_ID
-        ip->ipv6_scope = sin6->sin6_scope_id;
+        entry->ip.ipv6_scope = sin6->sin6_scope_id;
 #endif
-        ++ip;
+        ++entry;
       }
     else if (ptr->ai_family == AF_INET)
       {
         const struct sockaddr_in *sin =
           (const struct sockaddr_in *)ptr->ai_addr;
-        ip->family = AF_INET;
-        ip->data.d4 = sin->sin_addr;
-        ++ip;
+        entry->ip.family = AF_INET;
+        entry->ip.data.d4 = sin->sin_addr;
+        ++entry;
       }
-  assert (ip - al->addresses == cnt);
+  assert (entry - al->entries == cnt);
   return al;
 }
-
-#define IS_IPV4(addr) (((const ip_address *) addr)->family == AF_INET)
 
 /* Compare two IP addresses by family, giving preference to the IPv4
    address (sorting it first).  In other words, return -1 if ADDR1 is
@@ -341,17 +382,21 @@ address_list_from_addrinfo (const struct addrinfo *ai)
 static int
 cmp_prefer_ipv4 (const void *addr1, const void *addr2)
 {
-  return !IS_IPV4 (addr1) - !IS_IPV4 (addr2);
-}
+  const struct address_entry *entry1 = addr1;
+  const struct address_entry *entry2 = addr2;
 
-#define IS_IPV6(addr) (((const ip_address *) addr)->family == AF_INET6)
+  return (entry1->ip.family != AF_INET) - (entry2->ip.family != AF_INET);
+}
 
 /* Like the above, but give preference to the IPv6 address.  */
 
 static int
 cmp_prefer_ipv6 (const void *addr1, const void *addr2)
 {
-  return !IS_IPV6 (addr1) - !IS_IPV6 (addr2);
+  const struct address_entry *entry1 = addr1;
+  const struct address_entry *entry2 = addr2;
+
+  return (entry1->ip.family != AF_INET6) - (entry2->ip.family != AF_INET6);
 }
 
 #else  /* not ENABLE_IPV6 */
@@ -363,20 +408,18 @@ static struct address_list *
 address_list_from_ipv4_addresses (char **vec)
 {
   int count, i;
-  struct address_list *al = xnew0 (struct address_list);
+  struct address_list *al;
 
   count = 0;
   while (vec[count])
     ++count;
   assert (count > 0);
 
-  al->addresses = xnew_array (ip_address, count);
-  al->count     = count;
-  al->refcount  = 1;
+  al = address_list_new (count);
 
   for (i = 0; i < count; i++)
     {
-      ip_address *ip = &al->addresses[i];
+      ip_address *ip = &al->entries[i].ip;
       ip->family = AF_INET;
       memcpy (IP_INADDR_DATA (ip), vec[i], 4);
     }
@@ -389,7 +432,7 @@ address_list_from_ipv4_addresses (char **vec)
 static void
 address_list_delete (struct address_list *al)
 {
-  xfree (al->addresses);
+  xfree (al->entries);
   xfree (al);
 }
 
@@ -415,18 +458,18 @@ void
 address_list_rotate (struct address_list *al)
 {
   int count, i;
-  ip_address tmp;
-  ip_address *addresses;
+  struct address_entry tmp;
+  struct address_entry *entries;
 
   count = al->count;
-  addresses = al->addresses;
+  entries = al->entries;
 
   if (count >= 2)
   {
-    memcpy (&tmp, &addresses[0], sizeof (ip_address));
+    memcpy (&tmp, &entries[0], sizeof (struct address_entry));
     for (i = 0; i < count - 1; i++)
-      memcpy (&addresses[i], &addresses[i+1], sizeof (ip_address));
-    memcpy (&addresses[count - 1], &tmp, sizeof (ip_address));
+      memcpy (&entries[i], &entries[i+1], sizeof (struct address_entry));
+    memcpy (&entries[count - 1], &tmp, sizeof (struct address_entry));
   }
 }
 
@@ -571,7 +614,7 @@ init_subnets_list (int count)
 
   list = xnew0 (subnets_list);
   list->count = count;
-  list->subnets = xnew_array (subnet, count);
+  list->subnets = xnew0_array (subnet, count);
 
   return list;
 }
@@ -629,15 +672,40 @@ is_rejected_ip_address (const ip_address *ip)
     || subnets_list_contains (reserved_subnets_list, ip);
 }
 
-/* Add the list of subnets strings to the internal accepted or rejected subnets
-   list according to the given type. This can only be done once for each type.
-   The supported types are REJECT and ACCEPT. */
+/* Add the list of subnets strings to the internal accepted, preferred,
+   deferred, or rejected subnets list according to the given type. This can
+   only be done once for each type. The supported types are ACCEPT, PREFER,
+   DEFER, and REJECT. */
 
 bool
-init_user_subnets_list (const char *type, char **subnets)
+init_user_subnets_list (enum subnet_list_type type, char **subnets)
 {
   int i;
   int count = 0;
+  const char *type_name;
+  subnets_list **target_list;
+
+  switch (type)
+    {
+    case SUBNET_LIST_REJECT:
+      type_name = "REJECT";
+      target_list = &rejected_subnets_list;
+      break;
+    case SUBNET_LIST_DEFER:
+      type_name = "DEFER";
+      target_list = &deferred_subnets_list;
+      break;
+    case SUBNET_LIST_PREFER:
+      type_name = "PREFER";
+      target_list = &preferred_subnets_list;
+      break;
+    case SUBNET_LIST_ACCEPT:
+      type_name = "ACCEPT";
+      target_list = &accepted_subnets_list;
+      break;
+    default:
+      abort ();
+    }
 
   for (i = 0; subnets[i]; i++)
     count++;
@@ -649,27 +717,39 @@ init_user_subnets_list (const char *type, char **subnets)
 
   for (i = 0; subnets[i]; i++)
     {
-      DEBUGP (("Adding type %s rule for subnet %s.\n", type, subnets[i]));
+      DEBUGP (("Adding type %s rule for subnet %s.\n", type_name, subnets[i]));
       if (!subnet_from_string (list->subnets + i, subnets[i]))
         return false;
     }
 
-  if (type == "REJECT")
-    {
-      if (rejected_subnets_list != NULL)
-        abort ();
-      rejected_subnets_list = list;
-    }
-  else if (type == "ACCEPT")
-    {
-      if (accepted_subnets_list != NULL)
-        abort();
-      accepted_subnets_list = list;
-    }
-  else
+  if (*target_list != NULL)
     abort ();
+  *target_list = list;
 
   return true;
+}
+
+/* Compare preference and "deference" for two IPs using their respective
+   subnet lists, to be used for stable_sort. */
+static int
+cmp_prefer_subnets (const void *addr1, const void *addr2)
+{
+  const struct address_entry *entry1 = addr1;
+  const struct address_entry *entry2 = addr2;
+  int preference1 = 0;
+  int preference2 = 0;
+
+  if (subnets_list_contains (preferred_subnets_list, &entry1->ip))
+    preference1 = 1;
+  else if (subnets_list_contains (deferred_subnets_list, &entry1->ip))
+    preference1 = -1;
+
+  if (subnets_list_contains (preferred_subnets_list, &entry2->ip))
+    preference2 = 1;
+  else if (subnets_list_contains (deferred_subnets_list, &entry2->ip))
+    preference2 = -1;
+
+  return preference2 - preference1;
 }
 
 /* Versions of gethostbyname and getaddrinfo that support timeout. */
@@ -936,23 +1016,30 @@ is_valid_ipv6_address (const char *str, const char *end)
    application.  Refreshing is attempted when connect fails, though --
    see connect_to_host.  */
 
-/* Mapping between known hosts and to lists of their addresses. */
-static struct hash_table *host_name_addresses_map;
+/* Hold a separate cache for bootstrap dns channel, in case there is overlap
+   between them. */
+enum host_cache
+{
+  DOWNLOAD_CACHE,
+  BOOTSTRAP_CACHE,
+  EXPLICIT_BOOTSTRAP_CACHE
+};
+static struct hash_table *address_caches[EXPLICIT_BOOTSTRAP_CACHE + 1];
 
 
 /* Return the host's resolved addresses from the cache, if
    available.  */
 
 static struct address_list *
-cache_query (const char *host)
+cache_query (enum host_cache cache, const char *host)
 {
   struct address_list *al;
-  if (!host_name_addresses_map)
+  if (!address_caches[cache])
     return NULL;
-  al = hash_table_get (host_name_addresses_map, host);
+  al = hash_table_get (address_caches[cache], host);
   if (al)
     {
-      DEBUGP (("Found %s in host_name_addresses_map (%p)\n", host, (void *) al));
+      DEBUGP (("Found %s in address cache (%p)\n", host, (void *) al));
       ++al->refcount;
       return al;
     }
@@ -963,20 +1050,20 @@ cache_query (const char *host)
    lookup_host will return the cached value.  */
 
 static void
-cache_store (const char *host, struct address_list *al)
+cache_store (enum host_cache cache, const char *host, struct address_list *al)
 {
-  if (!host_name_addresses_map)
-    host_name_addresses_map = make_nocase_string_hash_table (0);
+  if (!address_caches[cache])
+    address_caches[cache] = make_nocase_string_hash_table (0);
 
   ++al->refcount;
-  hash_table_put (host_name_addresses_map, xstrdup_lower (host), al);
+  hash_table_put (address_caches[cache], xstrdup_lower (host), al);
 
   IF_DEBUG
     {
       int i;
       debug_logprintf ("Caching %s =>", host);
       for (i = 0; i < al->count; i++)
-        debug_logprintf (" %s", print_address (al->addresses + i));
+        debug_logprintf (" %s", print_address (&al->entries[i].ip));
       debug_logprintf ("\n");
     }
 }
@@ -985,23 +1072,364 @@ cache_store (const char *host, struct address_list *al)
    the cache.  */
 
 static void
-cache_remove (const char *host)
+cache_remove (enum host_cache cache, const char *host)
 {
   struct address_list *al;
-  if (!host_name_addresses_map)
+  if (!address_caches[cache])
     return;
-  al = hash_table_get (host_name_addresses_map, host);
+  al = hash_table_get (address_caches[cache], host);
   if (al)
     {
       address_list_release (al);
-      hash_table_remove (host_name_addresses_map, host);
+      hash_table_remove (address_caches[cache], host);
     }
 }
 
 #ifdef HAVE_LIBCARES
-#include <sys/select.h>
-#include <ares.h>
-extern ares_channel ares;
+static ares_channel ares;
+static ares_channel ordered_ares;
+static ares_channel bootstrap_ares;
+static ares_channel hosts_ares;
+static ip_address bind_dns_ip;
+
+struct dns_server
+{
+  char *address;
+  enum dns_transport transport;
+  bool use_tls;
+  int socket_type;
+  int cached_socket;
+  struct address_entry cached_peer;
+};
+
+static struct dns_server_list
+{
+  struct dns_server *entries;
+  size_t count;
+  bool ordered;
+  bool secure;
+} dns_lists[EXPLICIT_BOOTSTRAP_CACHE + 1];
+
+static bool secure_only;
+static ares_bool_t default_dns_tcp;
+
+/* Split and read the servers list and maybe copy raw DNS server for c-ares. */
+static void
+parse_dns_servers (enum host_cache cache, const char *list, char **regular_servers)
+{
+  struct dns_server_list *servers = &dns_lists[cache];
+  char *out = NULL;
+
+  for (const char *p = list; p && *p; )
+    {
+      const char *end = p + strcspn (p, ",");
+      char *address = strdup_trimmed_space (p, end);
+
+      p = *end ? end + 1 : end;
+
+      if (!*address)
+        {
+          xfree (address);
+          continue;
+        }
+
+      bool https = c_strncasecmp (address, "https://", 8) == 0;
+      enum dns_transport transport = DNS_RAW;
+      int socket_type = 0;
+      if (https || c_strncasecmp (address, "http://", 7) == 0)
+        transport = DNS_DOH;
+      else if (c_strncasecmp (address, "tls://", 6) == 0)
+        transport = DNS_DOT;
+
+      if (transport != DNS_RAW)
+        {
+          if (cache == BOOTSTRAP_CACHE)
+            {
+              xfree (address);
+              continue;
+            }
+          servers->secure = true;
+        }
+      else
+        {
+          if (c_strncasecmp (address, "udp://", 6) == 0)
+            socket_type = SOCK_DGRAM;
+          else if (c_strncasecmp (address, "tcp://", 6) == 0)
+            socket_type = SOCK_STREAM;
+          if (socket_type)
+            {
+              servers->ordered = true;
+              /* Make these dns:// URIs so c-ares iterprets them as regular
+                 DNS servers, the socket_type is used then to either use UDP
+                 or TCP. */
+              memcpy (address, "dns", 3);
+            }
+
+          /* Copy regular DNS servers for c-ares if wanted. */
+          if (regular_servers)
+            {
+              size_t len = strlen (address);
+              if (!out)
+                out = *regular_servers = xmalloc (strlen (list) + 1);
+              else
+                *out++ = ',';
+              memcpy (out, address, len + 1);
+              out += len;
+            }
+        }
+
+      servers->entries = xreallocarray (servers->entries, servers->count + 1,
+                                        sizeof (*servers->entries));
+      servers->entries[servers->count++] = (struct dns_server) {
+        .address = address,
+        .transport = transport,
+        .use_tls = https || transport == DNS_DOT,
+        .socket_type = socket_type,
+        .cached_socket = -1
+      };
+    }
+
+  if (servers->count && !opt.dns_tcp_fallback)
+    servers->ordered = true;
+}
+
+/* Check and read --dns-server and --dns-bootstrap-servers. */
+static bool
+init_dns_servers (struct ares_options *options, int optmask)
+{
+  struct dns_server_list *download = &dns_lists[DOWNLOAD_CACHE];
+  bool select_answers = opt.dns_resolver_policy != DNS_ANSWER_DEFAULT;
+  char *regular = NULL;
+  char *system = NULL;
+  int status;
+
+  if (opt.dns_servers)
+    parse_dns_servers (DOWNLOAD_CACHE, opt.dns_servers, &regular);
+  bool select_bootstrap = download->secure
+                          && opt.dns_bootstrap_policy != DNS_ANSWER_DEFAULT;
+  if (!regular && (!opt.dns_tcp_fallback || select_bootstrap
+                   || (!download->count && select_answers)))
+    {
+      system = ares_get_servers_csv (ares);
+      if (!system)
+        return false;
+      if (!download->count)
+        parse_dns_servers (DOWNLOAD_CACHE, system, NULL);
+    }
+  if (download->ordered || !opt.dns_tcp_fallback || select_bootstrap)
+    parse_dns_servers (BOOTSTRAP_CACHE, regular ? opt.dns_servers : system, NULL);
+  ares_free_string (system);
+
+  secure_only = download->secure && !regular;
+  if (download->secure || select_answers)
+    download->ordered = true;
+
+  if (regular)
+    {
+      status = ares_set_servers_csv (ares, regular);
+      xfree (regular);
+      if (status != ARES_SUCCESS)
+        {
+          fprintf (stderr, _("Failed to set DNS server(s) '%s' (%d)\n"),
+                   opt.dns_servers, status);
+          return false;
+        }
+    }
+
+  if (opt.dns_bootstrap_servers && download->secure)
+    {
+      parse_dns_servers (EXPLICIT_BOOTSTRAP_CACHE, opt.dns_bootstrap_servers, &regular);
+
+      status = ares_dup (&bootstrap_ares, ares);
+      if (status == ARES_SUCCESS)
+        {
+          if (dns_lists[EXPLICIT_BOOTSTRAP_CACHE].secure)
+            status = ARES_EBADSTR;
+          else
+            status = ares_set_servers_csv (bootstrap_ares,
+                                           regular ? regular : opt.dns_bootstrap_servers);
+        }
+      xfree (regular);
+      if (status != ARES_SUCCESS)
+        {
+          fprintf (stderr, _("Failed to set DoH/DoT bootstrap DNS server(s) '%s' (%d)\n"),
+                   opt.dns_bootstrap_servers, status);
+          return false;
+        }
+    }
+
+  bool ordered_bootstrap = select_bootstrap || dns_lists[BOOTSTRAP_CACHE].ordered
+                           || dns_lists[EXPLICIT_BOOTSTRAP_CACHE].ordered;
+  if ((download->ordered && !secure_only) || ordered_bootstrap)
+    {
+      /* Go through ordered entries outside of c-ares. */
+      options->tries = 1;
+      if (select_answers || ordered_bootstrap)
+        optmask |= ARES_OPT_QUERY_CACHE;
+
+      status = ares_init_options (&ordered_ares, options, optmask | ARES_OPT_TRIES);
+      if (status != ARES_SUCCESS)
+        return false;
+
+      default_dns_tcp = ares_set_query_tcp (ordered_ares, ARES_FALSE);
+    }
+  return true;
+}
+
+bool
+init_dns (void)
+{
+  bool select_dns_answers = opt.dns_resolver_policy != DNS_ANSWER_DEFAULT;
+  bool custom_dns_query = opt.dns_request_flags || opt.dns_edns_options;
+  bool have_hosts_lookup = false;
+  bool capture_dns_warc = opt.warc_filename != NULL
+    && (opt.warc_dns_request_response || opt.warc_dns_resource);
+
+  if (strcmp (opt.doh_method, "GET") != 0
+      && strcmp (opt.doh_method, "POST") != 0)
+    {
+      fprintf (stderr, _("Unsupported --doh-method '%s'\n"), opt.doh_method);
+      return false;
+    }
+
+  if (!(opt.bind_dns_address || opt.dns_servers || opt.host_lookups
+        || opt.hosts_file || opt.resolvconf_file || select_dns_answers
+        || !opt.dns_search || opt.dns_tcp || !opt.dns_tcp_fallback || custom_dns_query
+        || !opt.dns_edns || !opt.dns_edns_fallback))
+    return true;
+
+  struct ares_options options;
+  int optmask = ARES_OPT_LOOKUPS | ARES_OPT_FLAGS;
+
+  if (ares_library_init (ARES_LIB_INIT_ALL))
+    {
+      fprintf (stderr, _("Failed to init libcares\n"));
+      return false;
+    }
+
+  /* Resolve from hosts, and then DNS unless an explicit order was given. */
+  if (!opt.host_lookups)
+    opt.host_lookups = sepstring ("hosts,dns");
+
+  for (int i = 0; opt.host_lookups[i]; i++)
+    {
+      if (i == 9)
+        {
+          fprintf (stderr, _("Up to 9 options supported in --host-lookups\n"));
+          return false;
+        }
+      if (strcasecmp (opt.host_lookups[i], "hosts") == 0)
+        have_hosts_lookup = true;
+      else if (strcasecmp (opt.host_lookups[i], "dns") != 0)
+        {
+          fprintf (stderr, _("Unsupported --host-lookups option\n"));
+          return false;
+        }
+    }
+
+  /* Function lookup_hosts handled DNS server order, the following is
+     only for c-ares initialization. */
+  xzero (options);
+  options.lookups = "b";
+  options.flags = opt.dns_edns ? ARES_FLAG_EDNS : 0;
+  if (!opt.dns_edns_fallback)
+    options.flags |= ARES_FLAG_NOEDNSFALLBACK;
+  if (custom_dns_query && !dns_init_request_options (&options.flags))
+    return false;
+  if (!opt.dns_search)
+    options.flags |= ARES_FLAG_NOSEARCH;
+  if (opt.dns_tcp)
+    options.flags |= ARES_FLAG_USEVC;
+  /* Do not let c-ares keep a cache when writing a WARC so record IDs
+     can be clearly associated. */
+  if (!opt.dns_cache || capture_dns_warc)
+    {
+      optmask |= ARES_OPT_QUERY_CACHE;
+      options.qcache_max_ttl = 0;
+    }
+  if (opt.resolvconf_file)
+    {
+      optmask |= ARES_OPT_RESOLVCONF;
+      options.resolvconf_path = opt.resolvconf_file;
+    }
+  int status = ares_init_options (&ares, &options, optmask);
+  if (status == ARES_SUCCESS && custom_dns_query)
+    dns_set_query_callbacks (ares);
+  if (status != ARES_SUCCESS || !init_dns_servers (&options, optmask))
+    {
+      fprintf (stderr, _("Failed to init c-ares channel with options\n"));
+      return false;
+    }
+
+  if (custom_dns_query && ordered_ares)
+    dns_set_query_callbacks (ordered_ares);
+
+  if (have_hosts_lookup)
+    {
+      struct ares_options options;
+      int optmask = ARES_OPT_LOOKUPS;
+
+      xzero (options);
+      options.lookups = "f";
+      if (!opt.dns_cache)
+        {
+          optmask |= ARES_OPT_QUERY_CACHE;
+          options.qcache_max_ttl = 0;
+        }
+      if (opt.hosts_file)
+        {
+          optmask |= ARES_OPT_HOSTS_FILE;
+          options.hosts_path = opt.hosts_file;
+        }
+      if (ares_init_options (&hosts_ares, &options, optmask) != ARES_SUCCESS)
+        {
+          fprintf (stderr, _("Failed to init c-ares hosts channel\n"));
+          return false;
+        }
+    }
+
+  if (opt.bind_dns_address)
+    {
+      if (inet_pton (AF_INET, opt.bind_dns_address, &bind_dns_ip.data.d4) == 1)
+        {
+          unsigned int a4 = ntohl (bind_dns_ip.data.d4.s_addr);
+          bind_dns_ip.family = AF_INET;
+          ares_set_local_ip4 (ares, a4);
+          if (ordered_ares)
+            ares_set_local_ip4 (ordered_ares, a4);
+          if (bootstrap_ares != NULL)
+            ares_set_local_ip4 (bootstrap_ares, a4);
+        }
+#ifdef ENABLE_IPV6
+      else if (inet_pton (AF_INET6, opt.bind_dns_address, &bind_dns_ip.data.d6) == 1)
+        {
+          const unsigned char *a6 = bind_dns_ip.data.d6.s6_addr;
+          bind_dns_ip.family = AF_INET6;
+          ares_set_local_ip6 (ares, a6);
+          if (ordered_ares)
+            ares_set_local_ip6 (ordered_ares, a6);
+          if (bootstrap_ares != NULL)
+            ares_set_local_ip6 (bootstrap_ares, a6);
+        }
+#endif
+      else
+        {
+          fprintf (stderr, _("Failed to parse IP address '%s'\n"), opt.bind_dns_address);
+          return false;
+        }
+    }
+
+  return true;
+}
+
+/* Prevent doing the TCP fallback if we explicitly noted UDP should be used. */
+static int
+ares_dns_udp_only_callback (ares_socket_t fd _GL_UNUSED, int type, void *arg _GL_UNUSED)
+{
+  if (type == SOCK_STREAM)
+    return -1;
+  return ARES_SUCCESS;
+}
 
 static struct address_list *
 merge_address_lists (struct address_list *al1, struct address_list *al2)
@@ -1009,8 +1437,8 @@ merge_address_lists (struct address_list *al1, struct address_list *al2)
   int count = al1->count + al2->count;
 
   /* merge al2 into al1 */
-  al1->addresses = xrealloc (al1->addresses, sizeof (ip_address) * count);
-  memcpy (al1->addresses + al1->count, al2->addresses, sizeof (ip_address) * al2->count);
+  al1->entries = xrealloc (al1->entries, sizeof (*al1->entries) * count);
+  memcpy (al1->entries + al1->count, al2->entries, sizeof (*al2->entries) * al2->count);
   al1->count = count;
 
   address_list_delete (al2);
@@ -1022,20 +1450,19 @@ static struct address_list *
 address_list_from_hostent (struct hostent *host)
 {
   int count, i;
-  struct address_list *al = xnew0 (struct address_list);
+  struct address_list *al;
 
   for (count = 0; host->h_addr_list[count]; count++)
     ;
 
   assert (count > 0);
 
-  al->addresses = xnew_array (ip_address, count);
-  al->count     = count;
-  al->refcount  = 1;
+  al = address_list_new (count);
 
   for (i = 0; i < count; i++)
     {
-      ip_address *ip = &al->addresses[i];
+      ip_address *ip = &al->entries[i].ip;
+
       ip->family = host->h_addrtype;
       memcpy (IP_INADDR_DATA (ip), host->h_addr_list[i], ip->family == AF_INET ? 4 : 16);
     }
@@ -1092,19 +1519,754 @@ wait_ares (ares_channel channel)
 }
 
 static void
-callback (void *arg, int status, int timeouts _GL_UNUSED, struct hostent *host)
+dns_timing_start (struct dns_timing *timing)
 {
-  struct address_list **al = (struct address_list **) arg;
+  timing->sent = time (NULL);
+  timing->timer = ptimer_new ();
+}
 
-  if (!host || status != ARES_SUCCESS)
+static void
+dns_timing_finish (struct dns_timing *timing)
+{
+  ptimer_measure (timing->timer);
+  timing->received = time (NULL);
+}
+
+enum dns_lookup_status {
+  DNS_ANSWERED,
+  DNS_RETRY,
+  DNS_CAPTURE_FAILED
+};
+
+struct ares_host_result
+{
+  struct address_list *al;
+  bool retry;
+};
+
+static void
+ares_hostbyname_callback (void *arg, int status, int timeouts _GL_UNUSED,
+                          struct hostent *host)
+{
+  struct ares_host_result *result = arg;
+
+  if (host && status == ARES_SUCCESS)
+    result->al = address_list_from_hostent (host);
+  else if (status == ARES_ENOTFOUND || status == ARES_ENODATA)
+    result->retry = false;
+  else
+    result->retry = true;
+}
+
+/* Collect addresses from the DNS reply that match the request. */
+static bool
+dns_parse_reply (const unsigned char *request, size_t request_length,
+                 const unsigned char *response, size_t response_length,
+                 struct dns_message *reply)
+{
+  if (!dns_parse_matching_reply (request, request_length, response, response_length, reply))
+    return false;
+
+  ares_dns_rec_type_t qtype = reply->family == AF_INET ? ARES_REC_TYPE_A
+                                                       : ARES_REC_TYPE_AAAA;
+
+  int count = 0;
+  for (int i = 0; i < reply->answer_count; i++)
     {
-      *al = NULL;
+      const ares_dns_rr_t *rr = ares_dns_record_rr_get_const (reply->record,
+                                                              ARES_SECTION_ANSWER, i);
+      if (ares_dns_rr_get_class (rr) != ARES_CLASS_IN
+          || ares_dns_rr_get_type (rr) != qtype)
+        continue;
+
+      if (!reply->al)
+        reply->al = address_list_new (reply->answer_count - i);
+
+      ip_address *ip = &reply->al->entries[count++].ip;
+      ip->family = reply->family;
+      if (ip->family == AF_INET)
+        ip->data.d4 = *ares_dns_rr_get_addr (rr, ARES_RR_A_ADDR);
+#ifdef ENABLE_IPV6
+      else
+        memcpy (&ip->data.d6, ares_dns_rr_get_addr6 (rr, ARES_RR_AAAA_ADDR),
+                sizeof (ip->data.d6));
+#endif
+    }
+
+  /* Trim entries array. */
+  if (reply->al && count < reply->al->count)
+    {
+      reply->al->entries = xreallocarray (reply->al->entries, count,
+                                          sizeof (*reply->al->entries));
+      reply->al->count = count;
+    }
+
+  return true;
+}
+
+static struct address_list *ares_lookup_dns (ares_channel, const char *, int,
+                                             enum dns_lookup_status *);
+static struct address_list *lookup_host_with_status (const char *, int, bool, bool *);
+
+/* Store the addresses from an accepted answer. Return whether to stop looking
+   up more addresses. */
+static bool
+accept_dns_answer (enum dns_policy policy, struct address_list **result,
+                   struct address_list *answer)
+{
+  if (answer)
+    {
+      int start = *result ? (*result)->count : 0;
+      if (*result)
+        answer = merge_address_lists (*result, answer);
+
+      if (policy == DNS_ANSWER_COLLECT_ALL)
+        {
+          /* Keep the first entry for each IP, including its DNS WARC record ID. */
+          int count = answer->count;
+          answer->count = start;
+          for (int i = start; i < count; i++)
+            if (!address_list_contains (answer, &answer->entries[i].ip))
+              answer->entries[answer->count++] = answer->entries[i];
+        }
+      *result = answer;
+    }
+  if (policy == DNS_ANSWER_FIRST_POSITIVE)
+    return answer != NULL;
+  return policy == DNS_ANSWER_DEFAULT;
+}
+
+/* Try the configured servers in order for one family. */
+static struct address_list *
+ordered_dns_lookup (const char *host, int family, enum host_cache cache,
+                    enum dns_policy policy, enum dns_lookup_status *status)
+{
+  struct dns_server_list *servers = &dns_lists[cache];
+  struct address_list *al = NULL;
+
+  *status = DNS_RETRY;
+
+  for (size_t n = 0; n < servers->count; n++)
+    {
+      struct dns_server *server = &servers->entries[n];
+      enum dns_transport transport = server->transport;
+      bool use_tls = server->use_tls;
+      struct address_list *answer = NULL;
+      enum dns_lookup_status server_status = DNS_RETRY;
+      unsigned char *edns_query = NULL;
+      size_t edns_length = 0;
+      struct address_list *resolver_al = NULL;
+      char *resolver_host = NULL;
+      struct url *u = NULL;
+      int resolver_port;
+
+      /* Use c-ares for lookup (with callbacks). */
+      if (transport == DNS_RAW)
+        {
+          ares_bool_t tcp = default_dns_tcp;
+          if (server->socket_type)
+            tcp = server->socket_type == SOCK_STREAM ? ARES_TRUE : ARES_FALSE;
+          ares_set_query_tcp (ordered_ares, tcp);
+
+          ares_set_socket_configure_callback (
+            ordered_ares,
+            (!tcp && !opt.dns_tcp_fallback) ? ares_dns_udp_only_callback : NULL,
+            NULL);
+
+          if (ares_set_servers_csv (ordered_ares, server->address) == ARES_SUCCESS)
+            answer = ares_lookup_dns (ordered_ares, host, family, &server_status);
+
+          goto next_server;
+        }
+
+#ifndef HAVE_SSL
+      /* When SSL/TLS is not available DoT cannot be used, DoH can still be
+         used provided it does not have a HTTPS scheme. */
+      if (use_tls)
+        continue;
+#endif
+
+      /* DoH uses DNS ID zero. A retry keeps the original question ID. */
+      unsigned short id = transport == DNS_DOH ? 0 : random_number (65536);
+      int query_status = dns_create_query (host, family, id, opt.dns_edns,
+                                           &edns_query, &edns_length);
+      if (query_status == ARES_ENOTFOUND)
+        {
+          /* For .onion hosts, c-ares returns not found without lookup, which
+             is accepted here. */
+          *status = DNS_ANSWERED;
+          return al;
+        }
+      if (query_status != ARES_SUCCESS)
+        goto next_server;
+
+      if (transport == DNS_DOH)
+        {
+          u = url_parse (server->address, NULL, NULL, false);
+          if (!u)
+            goto next_server;
+          resolver_host = xstrdup (u->host);
+          resolver_port = u->port;
+        }
+      else if (transport == DNS_DOT)
+        {
+          if (!dot_dns_server_parse (server->address, &resolver_host, &resolver_port))
+            goto next_server;
+        }
+      else
+        abort ();
+
+      bool allow_cached_connection = transport == DNS_DOT || opt.doh_keep_alive;
+      bool capture_failed = false;
+      resolver_al = lookup_host_with_status (resolver_host, LH_SILENT, false,
+                                             &capture_failed);
+      if (capture_failed)
+        server_status = DNS_CAPTURE_FAILED;
+      if (!resolver_al)
+        goto next_server;
+
+      /* Loop over the resolved address data. */
+      int start, end;
+      int no_edns_index = -1;
+      bool done_with_ips = false;
+      address_list_get_bounds (resolver_al, &start, &end);
+      for (int i = start; i < end && !done_with_ips; i++)
+        {
+          struct address_entry peer = resolver_al->entries[i];
+
+          if (opt.dns_resolver_ip_policy != DNS_ANSWER_DEFAULT)
+            {
+              /* The same IP can be returned multiple times. */
+              int j = start;
+              while (j < i && !ip_address_equal (&resolver_al->entries[j].ip, &peer.ip))
+                j++;
+              if (j < i)
+                continue;
+            }
+
+          const unsigned char *query = edns_query;
+          unsigned char *plain_query = NULL;
+          size_t query_length = edns_length;
+          struct dns_message reply;
+          char *content_type = NULL;
+          char *response_body = NULL;
+          int status_code;
+          wgint response_length;
+
+          /* Reuse a connection for the same configured entry and peer. */
+          bool reused_connection = server->cached_socket >= 0
+            && allow_cached_connection
+            && ip_address_equal (&server->cached_peer.ip, &peer.ip);
+          bool connection_close;
+          bool retry_address = false;
+
+          /* Switch timeout temporarily for this lookup. */
+          double saved_connect_timeout = opt.connect_timeout;
+          double saved_read_timeout = opt.read_timeout;
+          bool changed_timeouts = false;
+          if (opt.dns_timeout)
+            {
+              changed_timeouts = true;
+              opt.connect_timeout = opt.dns_timeout;
+              opt.read_timeout = opt.dns_timeout;
+            }
+
+          /* Initialize WARC data. */
+          struct dns_warc_context warc = {0};
+          ip_address warc_ip_buf;
+          struct dns_warc_context *warc_request_response = NULL;
+
+          int sock = -1;
+
+          if (opt.warc_filename != NULL && opt.warc_dns_request_response)
+            warc_request_response = &warc;
+
+          xzero (reply);
+
+          /* Previously no_edns_index may have been set to ignore EDNS on this
+             address. */
+          if (i == no_edns_index)
+            {
+              if (dns_create_query (host, family, id, false, &plain_query,
+                                    &query_length) != ARES_SUCCESS)
+                goto next_address;
+              query = plain_query;
+            }
+
+          if (reused_connection)
+            {
+              sock = server->cached_socket;
+              /* Preserve the DNS answer that gave the IP for this socket. */
+              peer = server->cached_peer;
+              /* Clear cached socket now, and set again later if caching continues. */
+              server->cached_socket = -1;
+            }
+          else
+            {
+              sock = secure_dns_connect (&peer.ip, resolver_port,
+                                         opt.bind_dns_address ? &bind_dns_ip : NULL,
+                                         use_tls ? resolver_host : NULL);
+              if (sock < 0)
+                goto next_address;
+            }
+
+          /* Gather and set information about the connection for later WARC
+             writing. */
+          if (opt.warc_filename != NULL
+              && (opt.warc_dns_request_response || opt.warc_dns_resource))
+            {
+#ifdef HAVE_SSL
+              if (use_tls)
+                {
+                  /* For DoH, the response status line is the first protocol. */
+                  int tls_index = transport == DNS_DOH ? 1 : 0;
+                  warc.cipher_name = ssl_get_cipher_name (sock);
+                  warc.protocol[tls_index] = warc_protocol_to_string (ssl_get_protocol (sock));
+                }
+#endif
+
+              /* Collect general resolver connection information. */
+              if (socket_ip_address (sock, &warc_ip_buf, ENDPOINT_PEER))
+                warc.ip = &warc_ip_buf;
+              else
+                warc.ip = NULL;
+              warc.transport = transport;
+              if (peer.dns_record_id[0])
+                warc.resolver_record_id = peer.dns_record_id;
+              warc.doh_url = u;
+              warc.authority.host = resolver_host;
+              warc.authority.port = resolver_port;
+
+              /* Initialize for writing a WARC record. */
+              warc_timestamp (warc.timestamp_str, sizeof (warc.timestamp_str));
+            }
+
+          if (!secure_dns_send_query (sock, u, query, query_length,
+                                      warc_request_response))
+            {
+              retry_address = reused_connection;
+              goto next_address;
+            }
+
+          if (opt.warc_filename && opt.warc_dns_resource)
+            dns_timing_start (&warc.timing);
+          /* Write the WARC request record independently before the response. */
+          if (warc_request_response && !warc_write_dns_request (&warc, query, query_length))
+            {
+              warc.failed = true;
+              goto next_address;
+            }
+
+          if (!secure_dns_read_response (u, sock, &status_code, &warc.protocol[0],
+                                         &content_type, &response_body, &response_length,
+                                         &connection_close, warc_request_response))
+            {
+              retry_address = reused_connection;
+              goto next_address;
+            }
+          if (warc.timing.timer)
+            dns_timing_finish (&warc.timing);
+
+          /* Match the reply and collect the addresses. */
+          bool matched = response_body
+            && dns_parse_reply (query, query_length, (unsigned char *) response_body,
+                                response_length, &reply);
+          if (!matched && !warc.response.tmp)
+            goto next_address;
+
+          /* Write the WARC DNS request/response and/or resource records. */
+          if (opt.warc_filename && (opt.warc_dns_request_response || opt.warc_dns_resource))
+            {
+              char source_id[48];
+              if (!warc_write_dns_reply (matched ? &reply : NULL, &warc, query, query_length,
+                                         content_type, status_code, source_id))
+                {
+                  warc.failed = true;
+                  goto next_address;
+                }
+              if (!matched)
+                goto next_address;
+
+              /* All addresses returned by one DNS reply have the same WARC
+                 record ID. */
+              if (reply.al)
+                for (int j = 0; j < reply.al->count; j++)
+                  memcpy (reply.al->entries[j].dns_record_id, source_id,
+                          sizeof (reply.al->entries[j].dns_record_id));
+            }
+
+          /* The response is truncated. */
+          if (reply.flags & ARES_FLAG_TC)
+            goto next_address;
+
+          /* Retry the address, but this time without EDNS. */
+          if (opt.dns_edns_fallback && reply.retry_without_edns)
+            {
+              no_edns_index = i;
+              retry_address = true;
+              goto next_address;
+            }
+
+          /* Try the next resolver address on any DNS error except when
+             we get an accepted empty response. */
+          if (reply.rcode != ARES_RCODE_NOERROR
+              && (reply.rcode != ARES_RCODE_NXDOMAIN || reply.al))
+            goto next_address;
+
+          server_status = DNS_ANSWERED;
+          done_with_ips = accept_dns_answer (opt.dns_resolver_ip_policy, &answer, reply.al);
+          reply.al = NULL;
+
+          /* (Re)cache the connection. */
+          if (allow_cached_connection
+              && (transport == DNS_DOT || !connection_close))
+            {
+              fd_close (server->cached_socket);
+              server->cached_socket = sock;
+              server->cached_peer = peer;
+              sock = -1;
+            }
+
+next_address:
+          ptimer_destroy (warc.timing.timer);
+          if (warc.failed)
+            {
+              server_status = DNS_CAPTURE_FAILED;
+              done_with_ips = true;
+            }
+          if (changed_timeouts)
+            {
+              opt.connect_timeout = saved_connect_timeout;
+              opt.read_timeout = saved_read_timeout;
+            }
+          dns_message_release (&reply);
+          if (warc.request.tmp != NULL)
+            fclose (warc.request.tmp);
+          if (warc.response.tmp != NULL)
+            fclose (warc.response.tmp);
+          xfree (warc.request.url);
+          ares_free_string (plain_query);
+          xfree (content_type);
+          xfree (response_body);
+          fd_close (sock);
+
+          if (retry_address)
+            i--;
+        }
+
+next_server:
+      ares_free_string (edns_query);
+      url_free (u);
+      if (resolver_al)
+        address_list_release (resolver_al);
+      xfree (resolver_host);
+
+      if (server_status == DNS_RETRY)
+        continue;
+      *status = server_status;
+      if (server_status == DNS_CAPTURE_FAILED)
+        {
+          if (answer)
+            address_list_release (answer);
+          if (al)
+            address_list_release (al);
+          al = NULL;
+          break;
+        }
+      if (accept_dns_answer (policy, &al, answer))
+        break;
+    }
+
+  return al;
+}
+
+static struct address_list *
+ares_lookup_host (ares_channel channel, const char *host, int family,
+                  enum dns_lookup_status *status)
+{
+  struct ares_host_result v4 = {0};
+  struct ares_host_result v6 = {0};
+
+#ifdef ENABLE_IPV6
+  if (!opt.ipv6_only && family != AF_INET6)
+#endif
+    ares_gethostbyname (channel, host, AF_INET,
+                        ares_hostbyname_callback, &v4);
+#ifdef ENABLE_IPV6
+  if (!opt.ipv4_only && family != AF_INET)
+    ares_gethostbyname (channel, host, AF_INET6,
+                        ares_hostbyname_callback, &v6);
+#endif
+  wait_ares (channel);
+
+  if (status)
+    *status = (v4.retry || v6.retry) ? DNS_RETRY : DNS_ANSWERED;
+  if (v4.al && v6.al)
+    return merge_address_lists (v4.al, v6.al);
+  return v4.al ? v4.al : v6.al;
+}
+
+struct ares_raw_request
+{
+  struct ares_raw_request *next;
+  ares_socket_t socket;
+  size_t remaining; /* Bytes left on the socket. */
+  unsigned char *data;
+  size_t length;
+  ip_address ip;
+  struct dns_warc_context warc;
+};
+
+struct ares_raw_capture
+{
+  struct ares_raw_request *pending;
+  struct {
+    bool unusable;
+    char record_id[48];
+  } last_reply[2]; /* For IPV4 and IPv6. */
+  bool failed;
+};
+
+static void
+ares_raw_remove (struct ares_raw_request **slot)
+{
+  struct ares_raw_request *raw = *slot;
+  *slot = raw->next;
+  ptimer_destroy (raw->warc.timing.timer);
+  xfree (raw->warc.request.url);
+  xfree (raw->data);
+  xfree (raw);
+}
+
+/* c-ares reports how many bytes it wrote to SOCKET, or zero when it closes.
+   Several requests can share the same socket. */
+static void
+ares_dns_write_progress_callback (void *arg, ares_socket_t socket, size_t count,
+                                  ares_bool_t tcp, const struct sockaddr *peer)
+{
+  struct ares_raw_capture *capture = arg;
+
+  if (count == 0)
+    {
+      struct ares_raw_request **slot = &capture->pending;
+      while (*slot)
+        if ((*slot)->socket == socket)
+          ares_raw_remove (slot);
+        else
+          slot = &(*slot)->next;
       return;
     }
 
-  *al = address_list_from_hostent (host);
-}
+  if (capture->failed)
+    return;
+
+  for (struct ares_raw_request *raw = capture->pending; raw; raw = raw->next)
+    if (raw->socket == socket && raw->remaining && raw->remaining <= count)
+      {
+        warc_timestamp (raw->warc.timestamp_str, sizeof (raw->warc.timestamp_str));
+        if (opt.warc_dns_resource)
+          dns_timing_start (&raw->warc.timing);
+      }
+
+  for (struct ares_raw_request *raw = capture->pending; raw; raw = raw->next)
+    {
+      if (raw->socket != socket || raw->remaining == 0)
+        continue;
+      if (raw->remaining > count)
+        {
+          raw->remaining -= count;
+          continue;
+        }
+      raw->remaining = 0;
+#ifndef ENABLE_IPV6
+      if (peer->sa_family != AF_INET)
+        {
+          capture->failed = true;
+          return;
+        }
 #endif
+      struct dns_warc_context *warc = &raw->warc;
+      sockaddr_get_data (peer, &raw->ip, &warc->authority.port);
+      warc->ip = &raw->ip;
+      warc->transport = DNS_RAW;
+      warc->protocol[0] = tcp ? "tcp" : "udp";
+
+      if (opt.warc_dns_request_response
+          && !warc_write_dns_request (warc, raw->data, raw->length))
+        {
+          capture->failed = true;
+          return;
+        }
+    }
+}
+
+/* Save a queued DNS request, or match a reply to the request. */
+static void
+ares_dns_message_callback (void *arg, ares_socket_t socket,
+                           const unsigned char *buf,
+                           size_t len, size_t queued)
+{
+  struct ares_raw_capture *capture = arg;
+  struct ares_raw_request **slot = &capture->pending;
+
+  if (capture->failed)
+    return;
+
+  if (queued)
+    {
+      while (*slot)
+        slot = &(*slot)->next;
+      struct ares_raw_request *raw = xnew0 (struct ares_raw_request);
+      raw->socket = socket;
+      raw->remaining = queued;
+      raw->data = xmemdup (buf, len);
+      raw->length = len;
+      *slot = raw;
+      return;
+    }
+
+  /* Match the DNS ID (first two bytes) to a previously fully sent request. */
+  struct ares_raw_request **match = NULL;
+  while (*slot)
+    {
+      struct ares_raw_request *raw = *slot;
+      if (raw->socket == socket && raw->remaining == 0
+          && memcmp (raw->data, buf, 2) == 0)
+        {
+          /* There can only be one request per reply. */
+          if (match)
+            {
+              capture->failed = true;
+              return;
+            }
+          match = slot;
+        }
+      slot = &raw->next;
+    }
+
+  if (!match)
+    {
+      capture->failed = true;
+      return;
+    }
+
+  struct ares_raw_request *raw = *match;
+  struct dns_message reply;
+
+  if (raw->warc.timing.timer)
+    dns_timing_finish (&raw->warc.timing);
+
+  if (!dns_parse_reply (raw->data, raw->length, buf, len, &reply))
+    capture->failed = true;
+  else
+    {
+      int family = reply.family != AF_INET;
+      char *source_id = capture->last_reply[family].record_id;
+      if (!warc_write_dns_reply (&reply, &raw->warc, raw->data, raw->length,
+                                 NULL, -1, source_id))
+        capture->failed = true;
+
+      /* A truncated reply can contain addresses, which are marked unusable. */
+      capture->last_reply[family].unusable = reply.rcode != ARES_RCODE_NOERROR
+                                             || (reply.flags & ARES_FLAG_TC);
+
+      if (!reply.al)
+        source_id[0] = '\0';
+    }
+
+  dns_message_release (&reply);
+  ares_raw_remove (match);
+}
+
+/* Capture the lookup attempts and link addresses to the right answers. */
+static struct address_list *
+ares_lookup_dns (ares_channel channel, const char *host, int lookup_family,
+                 enum dns_lookup_status *status)
+{
+  if (!opt.warc_filename || !(opt.warc_dns_request_response || opt.warc_dns_resource))
+    return ares_lookup_host (channel, host, lookup_family, status);
+
+  struct ares_raw_capture capture = {0};
+  ares_set_dns_message_callbacks (channel, ares_dns_message_callback,
+                                  ares_dns_write_progress_callback, &capture);
+  struct address_list *al = ares_lookup_host (channel, host, lookup_family, status);
+  ares_set_dns_message_callbacks (channel, NULL, NULL, NULL);
+  while (capture.pending)
+    ares_raw_remove (&capture.pending);
+
+  if (al && !capture.failed)
+    {
+      int count = 0;
+
+      /* If captured worked and addresses were returned, take out the unusable
+         ones, for example due to truncated replies. */
+      for (int i = 0; i < al->count; i++)
+        {
+          int family = al->entries[i].ip.family != AF_INET;
+
+          if (capture.last_reply[family].unusable)
+            continue;
+
+          al->entries[count].ip = al->entries[i].ip;
+          memcpy (al->entries[count].dns_record_id, capture.last_reply[family].record_id,
+                  sizeof (al->entries[count].dns_record_id));
+          count++;
+        }
+      al->count = count;
+    }
+
+  if (capture.failed)
+    *status = DNS_CAPTURE_FAILED;
+
+  if (al && (capture.failed || al->count == 0))
+    {
+      address_list_release (al);
+      al = NULL;
+    }
+
+  return al;
+}
+
+/* Lookup through ordered DNS server list for each family separately. */
+static struct address_list *
+ordered_dns_lookup_host (const char *host, enum host_cache cache,
+                         enum dns_policy policy, enum dns_lookup_status *status)
+{
+#ifdef ENABLE_IPV6
+  struct address_list *al4 = NULL;
+  struct address_list *al6 = NULL;
+  enum dns_lookup_status status4 = DNS_ANSWERED;
+
+  if (!opt.ipv6_only)
+    al4 = ordered_dns_lookup (host, AF_INET, cache, policy, &status4);
+  *status = status4;
+  if (status4 == DNS_CAPTURE_FAILED)
+    return NULL;
+
+  if (!opt.ipv4_only)
+    {
+      al6 = ordered_dns_lookup (host, AF_INET6, cache, policy, status);
+      if (*status == DNS_CAPTURE_FAILED)
+        {
+          if (al4)
+            address_list_release (al4);
+          return NULL;
+        }
+      if (*status == DNS_ANSWERED && status4 == DNS_RETRY)
+        *status = DNS_RETRY;
+    }
+
+  if (al4 && al6)
+    return merge_address_lists (al4, al6);
+  if (al4)
+    return al4;
+  return al6;
+#else
+  return ordered_dns_lookup (host, AF_INET, cache, policy, status);
+#endif
+}
+
+#endif /* HAVE_LIBCARES */
 
 /* Look up HOST in DNS and return a list of IP addresses.
 
@@ -1113,12 +2275,14 @@ callback (void *arg, int status, int timeouts _GL_UNUSED, struct hostent *host)
    (Use LH_REFRESH to force lookup, or set opt.dns_cache to 0 to
    globally disable caching.)
 
+   The addresses are first shuffled if opt.shuffle_dns is set.
    The order of the returned addresses is affected by the setting of
    opt.prefer_family: if it is set to prefer_ipv4, IPv4 addresses are
    placed at the beginning; if it is prefer_ipv6, IPv6 ones are placed
    at the beginning; otherwise, the order is left intact.  The
    relative order of addresses with the same family is left
-   undisturbed in either case.
+   undisturbed in either case.  Subnet preferences are applied last,
+   also using a stable sort.
 
    FLAGS can be a combination of:
      LH_SILENT  - don't print the "resolving ... done" messages.
@@ -1128,19 +2292,31 @@ callback (void *arg, int status, int timeouts _GL_UNUSED, struct hostent *host)
      LH_REFRESH - if HOST is cached, remove the entry from the cache
                   and resolve it anew.  */
 
-struct address_list *
-lookup_host (const char *host, int flags)
+static struct address_list *
+lookup_host_with_status (const char *host, int flags, bool allow_doh,
+                         bool *capture_failed _GL_UNUSED)
 {
   struct address_list *al;
   bool silent = !!(flags & LH_SILENT);
   bool use_cache;
+  enum host_cache cache = DOWNLOAD_CACHE;
   bool numeric_address = false;
   double timeout = opt.dns_timeout;
 
+#ifdef HAVE_LIBCARES
+  if (!allow_doh)
+    cache = (bootstrap_ares && !is_valid_ip_address (host))
+            ? EXPLICIT_BOOTSTRAP_CACHE : BOOTSTRAP_CACHE;
+#endif
+
   /* Allow the Lua script to override the hostname. */
   const char *alternative_host = luahooks_lookup_host (host);
+  char lua_host[256];
   if (alternative_host)
-    host = alternative_host;
+    {
+      snprintf (lua_host, sizeof (lua_host), "%s", alternative_host);
+      host = lua_host;
+    }
 
 #ifndef ENABLE_IPV6
   /* If we're not using getaddrinfo, first check if HOST specifies a
@@ -1187,7 +2363,7 @@ lookup_host (const char *host, int flags)
     {
       if (!(flags & LH_REFRESH))
         {
-          al = cache_query (host);
+          al = cache_query (cache, host);
           if (al)
             {
               if (opt.rotate_dns)
@@ -1196,7 +2372,7 @@ lookup_host (const char *host, int flags)
             }
         }
       else
-        cache_remove (host);
+        cache_remove (cache, host);
     }
 
   /* No luck with the cache; resolve HOST. */
@@ -1217,29 +2393,56 @@ lookup_host (const char *host, int flags)
       xfree (str);
     }
 
-#ifdef ENABLE_IPV6
+  al = NULL;
+
 #ifdef HAVE_LIBCARES
-  if (ares)
+  if (ares && !numeric_address)
     {
-      struct address_list *al4 = NULL;
-      struct address_list *al6 = NULL;
+      enum host_cache servers = (flags & LH_BIND) ? BOOTSTRAP_CACHE : cache;
+      ares_channel channel = servers == EXPLICIT_BOOTSTRAP_CACHE ? bootstrap_ares : ares;
+      enum dns_policy policy = DNS_ANSWER_DEFAULT;
+      if (!(flags & LH_BIND))
+        policy = allow_doh ? opt.dns_resolver_policy : opt.dns_bootstrap_policy;
 
-      if (opt.ipv4_only || !opt.ipv6_only)
-        ares_gethostbyname (ares, host, AF_INET, callback, &al4);
-      if (opt.ipv6_only || !opt.ipv4_only)
-        ares_gethostbyname (ares, host, AF_INET6, callback, &al6);
+      /* Loop through the lookup methods. */
+      for (size_t lookup_i = 0; !al && opt.host_lookups[lookup_i]; lookup_i++)
+        {
+          if (strcasecmp (opt.host_lookups[lookup_i], "hosts") == 0)
+            al = ares_lookup_host (hosts_ares, host, AF_UNSPEC, NULL);
+          else
+            {
+              enum dns_lookup_status status;
+              if (dns_lists[servers].ordered || policy != DNS_ANSWER_DEFAULT)
+                al = ordered_dns_lookup_host (host, servers, policy, &status);
+              else
+                al = ares_lookup_dns (channel, host, AF_UNSPEC, &status);
 
-      wait_ares (ares);
-
-      if (al4 && al6)
-        al = merge_address_lists (al4, al6);
-      else if (al4)
-        al = al4;
-      else
-        al = al6;
+              if (status == DNS_CAPTURE_FAILED)
+                {
+                  if (capture_failed)
+                    *capture_failed = true;
+                  else
+                    logprintf (LOG_NOTQUIET, _("DNS WARC writing failed while resolving %s.\n"),
+                               quote (host));
+                  return NULL;
+                }
+              if (!al && status == DNS_RETRY && servers == DOWNLOAD_CACHE
+                  && secure_only && !opt.host_lookups[lookup_i + 1])
+                {
+                  if (!silent)
+                    logprintf (LOG_VERBOSE, _ ("failed: secure DNS lookup failed.\n"));
+                  return NULL;
+                }
+            }
+        }
     }
-  else
+#endif /* HAVE_LIBCARES */
+#ifdef ENABLE_IPV6
+  if (!al
+#ifdef HAVE_LIBCARES
+      && (!ares || numeric_address)
 #endif
+     )
     {
       int err;
       struct addrinfo hints, *res;
@@ -1291,22 +2494,12 @@ lookup_host (const char *host, int flags)
       return NULL;
     }
 
-  /* Reorder addresses so that IPv4 ones (or IPv6 ones, as per
-     --prefer-family) come first.  Sorting is stable so the order of
-     the addresses with the same family is undisturbed.  */
-  if (al->count > 1 && opt.prefer_family != prefer_none)
-    stable_sort (al->addresses, al->count, sizeof (ip_address),
-                 opt.prefer_family == prefer_ipv4
-                 ? cmp_prefer_ipv4 : cmp_prefer_ipv6);
 #else  /* not ENABLE_IPV6 */
+  if (!al
 #ifdef HAVE_LIBCARES
-  if (ares)
-    {
-      ares_gethostbyname (ares, host, AF_INET, callback, &al);
-      wait_ares (ares);
-    }
-  else
+      && !ares
 #endif
+     )
     {
       struct hostent *hptr = gethostbyname_with_timeout (host, timeout);
       if (!hptr)
@@ -1324,7 +2517,41 @@ lookup_host (const char *host, int flags)
       /* Do older systems have h_addr_list?  */
       al = address_list_from_ipv4_addresses (hptr->h_addr_list);
     }
+
+  if (!al)
+    {
+      if (!silent)
+        logprintf (LOG_VERBOSE, _ ("failed: No IPv4 addresses for host.\n"));
+      return NULL;
+    }
 #endif /* not ENABLE_IPV6 */
+
+  /* Shuffle addresses before applying preferences. */
+  if (opt.shuffle_dns)
+    for (int i = 1; i < al->count; i++)
+      {
+        int j = random_number (i + 1);
+        struct address_entry tmp = al->entries[i];
+
+        al->entries[i] = al->entries[j];
+        al->entries[j] = tmp;
+      }
+
+#ifdef ENABLE_IPV6
+  /* Reorder the possible shuffled addresses according to --prefer-family
+     so the right family comes first.  */
+  if (al->count > 1 && opt.prefer_family != prefer_none)
+    stable_sort (al->entries, al->count, sizeof (*al->entries),
+                 opt.prefer_family == prefer_ipv4
+                 ? cmp_prefer_ipv4 : cmp_prefer_ipv6);
+#endif
+
+  /* Reorder addresses so that those matching --prefer-subnets come
+     first and those matching --defer-subnets come last.  */
+  if (al->count > 1
+      && (preferred_subnets_list != NULL || deferred_subnets_list != NULL))
+    stable_sort (al->entries, al->count, sizeof (*al->entries),
+                 cmp_prefer_subnets);
 
   /* Print the addresses determined by DNS lookup, but no more than
      three if show_all_dns_entries is not specified.  */
@@ -1338,7 +2565,7 @@ lookup_host (const char *host, int flags)
 
       for (i = 0; i < printmax; i++)
         {
-          logputs (LOG_VERBOSE, print_address (al->addresses + i));
+          logputs (LOG_VERBOSE, print_address (&al->entries[i].ip));
           if (i < printmax - 1)
             logputs (LOG_VERBOSE, ", ");
         }
@@ -1349,9 +2576,15 @@ lookup_host (const char *host, int flags)
 
   /* Cache the lookup information. */
   if (use_cache)
-    cache_store (host, al);
+    cache_store (cache, host, al);
 
   return al;
+}
+
+struct address_list *
+lookup_host (const char *host, int flags)
+{
+  return lookup_host_with_status (host, flags, true, NULL);
 }
 
 /* Determine whether a URL is acceptable to be followed, according to
@@ -1408,13 +2641,51 @@ sufmatch (const char **list, const char *what)
 }
 
 #if defined DEBUG_MALLOC || defined TESTING
+static void
+free_subnets_list (subnets_list **subs)
+{
+  if (*subs != NULL)
+    {
+      xfree ((*subs)->subnets);
+      xfree (*subs);
+    }
+}
+
 void
 host_cleanup (void)
 {
-  if (host_name_addresses_map)
+#ifdef HAVE_LIBCARES
+  dns_request_options_cleanup ();
+
+  for (size_t n = 0; n < countof (dns_lists); n++)
+    {
+      for (size_t i = 0; i < dns_lists[n].count; i++)
+        {
+          struct dns_server *server = &dns_lists[n].entries[i];
+          fd_close (server->cached_socket);
+          xfree (server->address);
+        }
+      xfree (dns_lists[n].entries);
+      xzero (dns_lists[n]);
+    }
+
+  ares_destroy (hosts_ares);
+  hosts_ares = NULL;
+  ares_destroy (ordered_ares);
+  ordered_ares = NULL;
+  ares_destroy (bootstrap_ares);
+  bootstrap_ares = NULL;
+  ares_destroy (ares);
+  ares = NULL;
+  ares_library_cleanup ();
+#endif
+
+  for (size_t i = 0; i < countof (address_caches); i++)
     {
       hash_table_iterator iter;
-      for (hash_table_iterate (host_name_addresses_map, &iter);
+      if (!address_caches[i])
+        continue;
+      for (hash_table_iterate (address_caches[i], &iter);
            hash_table_iter_next (&iter);
            )
         {
@@ -1424,24 +2695,17 @@ host_cleanup (void)
           assert (al->refcount == 1);
           address_list_delete (al);
         }
-      hash_table_destroy (host_name_addresses_map);
-      host_name_addresses_map = NULL;
+      hash_table_destroy (address_caches[i]);
+      address_caches[i] = NULL;
     }
-  if (reserved_subnets_list != NULL)
-    free_subnets_list (reserved_subnets_list);
-  if (accepted_subnets_list != NULL)
-    free_subnets_list (accepted_subnets_list);
-  if (rejected_subnets_list != NULL)
-    free_subnets_list (rejected_subnets_list);
+
+  free_subnets_list (&reserved_subnets_list);
+  free_subnets_list (&accepted_subnets_list);
+  free_subnets_list (&preferred_subnets_list);
+  free_subnets_list (&deferred_subnets_list);
+  free_subnets_list (&rejected_subnets_list);
 }
 #endif
-
-void
-free_subnets_list (subnets_list *subs)
-{
-  xfree (subs->subnets);
-  xfree (subs);
-}
 
 bool
 is_valid_ip_address (const char *name)

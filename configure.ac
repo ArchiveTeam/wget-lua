@@ -1040,6 +1040,8 @@ AS_IF([test "X$with_cares" = "Xyes"],[
       AC_MSG_ERROR([cares not found])
     ])
   ])
+  AC_CHECK_FUNC([ares_dns_rr_set_opt_ex], [],
+    [AC_MSG_ERROR([c-ares with the Wget-AT patches is required])])
 ], [
   RESOLVER_INFO="libc, --bind-dns-address and --dns-servers not available"
 ])

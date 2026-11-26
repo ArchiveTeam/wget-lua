@@ -50,11 +50,15 @@ RUN cd /tmp \
  && cd zstd-1.4.4 \
  && make \
  && make install
+COPY patches/c-ares-1.34.9/ /tmp/c-ares-patches/
 RUN cd /tmp \
- && wget https://github.com/c-ares/c-ares/releases/download/cares-1_23_0/c-ares-1.23.0.tar.gz \
- && echo 'cb614ecf78b477d35963ebffcf486fc9d55cc3d3216f00700e71b7d4868f79f5  c-ares-1.23.0.tar.gz' | sha256sum --check \
- && tar xf c-ares-1.23.0.tar.gz \
- && cd c-ares-1.23.0 \
+ && wget https://github.com/c-ares/c-ares/releases/download/v1.34.9/c-ares-1.34.9.tar.gz \
+ && echo '9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f  c-ares-1.34.9.tar.gz' | sha256sum --check \
+ && tar xf c-ares-1.34.9.tar.gz \
+ && cd c-ares-1.34.9 \
+ && for patch_file in /tmp/c-ares-patches/*.patch; do \
+      patch -p1 < "$patch_file" || exit 1; \
+    done \
  && ./configure --disable-tests \
  && make \
  && make install

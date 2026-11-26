@@ -1,0 +1,53 @@
+--- a/include/ares_dns_record.h
++++ b/include/ares_dns_record.h
+@@ -109,9 +109,10 @@
+   ARES_FLAG_AD = 1 << 5, /*!< RFC 2065. Authentic Data bit indicates in a
+                           * response that the data included has been verified by
+                           * the server providing it */
+-  ARES_FLAG_CD = 1 << 6  /*!< RFC 2065. Checking Disabled bit indicates in a
++  ARES_FLAG_CD = 1 << 6, /*!< RFC 2065. Checking Disabled bit indicates in a
+                           * query that non-verified data is acceptable to the
+                           * resolver sending the query. */
++  ARES_FLAG_Z  = 1 << 7  /*!< Reserved DNS header. */
+ } ares_dns_flags_t;
+ 
+ /*! DNS Response Codes from server */
+--- a/src/lib/record/ares_dns_mapping.c
++++ b/src/lib/record/ares_dns_mapping.c
+@@ -70,7 +70,7 @@
+ {
+   unsigned short allflags = ARES_FLAG_QR | ARES_FLAG_AA | ARES_FLAG_TC |
+                             ARES_FLAG_RD | ARES_FLAG_RA | ARES_FLAG_AD |
+-                            ARES_FLAG_CD;
++                            ARES_FLAG_CD | ARES_FLAG_Z;
+ 
+   if (flags & ~allflags) {
+     return ARES_FALSE;
+--- a/src/lib/record/ares_dns_parse.c
++++ b/src/lib/record/ares_dns_parse.c
+@@ -878,7 +878,10 @@
+     dns_flags |= ARES_FLAG_RA;
+   }
+ 
+-  /* Z -- unused */
++  /* Z */
++  if (u16 & 0x40) {
++    dns_flags |= ARES_FLAG_Z;
++  }
+ 
+   /* AD */
+   if (u16 & 0x20) {
+--- a/src/lib/record/ares_dns_write.c
++++ b/src/lib/record/ares_dns_write.c
+@@ -78,7 +78,10 @@
+     u16 |= 0x80;
+   }
+ 
+-  /* Z -- unused */
++  /* Z */
++  if (dnsrec->flags & ARES_FLAG_Z) {
++    u16 |= 0x40;
++  }
+ 
+   /* AD */
+   if (dnsrec->flags & ARES_FLAG_AD) {

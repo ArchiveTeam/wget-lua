@@ -45,7 +45,15 @@ SUBDIRS = lib src doc po gnulib_po util fuzz tests testenv
 EXTRA_DIST = MAILING-LIST \
              msdos/config.h msdos/Makefile.DJ \
              msdos/Makefile.WC ABOUT-NLS \
-             build-aux/build_info.pl build-aux/git-version-gen .version
+             build-aux/build_info.pl build-aux/git-version-gen .version \
+             patches/c-ares-1.34.9/0001-retry-sockets.patch \
+             patches/c-ares-1.34.9/0002-dns-message-callbacks.patch \
+             patches/c-ares-1.34.9/0003-query-builder.patch \
+             patches/c-ares-1.34.9/0004-edns-fallback.patch \
+             patches/c-ares-1.34.9/0005-cookie-policy.patch \
+             patches/c-ares-1.34.9/0006-query-transport.patch \
+             patches/c-ares-1.34.9/0007-dns-header-z.patch \
+             patches/c-ares-1.34.9/0008-repeat-edns-options.patch
 
 CLEANFILES = *~ *.bak $(DISTNAME).tar.gz
 DISTCLEANFILES = po/stamp-po gnulib_po/stamp-po

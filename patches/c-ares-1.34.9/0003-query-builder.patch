@@ -1,0 +1,134 @@
+--- a/include/ares.h
++++ b/include/ares.h
+@@ -448,6 +448,17 @@
+ typedef void (*ares_callback_dnsrec)(void *arg, ares_status_t status,
+                                      size_t                   timeouts,
+                                      const ares_dns_record_t *dnsrec);
++/* Build the query, add flags and options. */
++typedef ares_status_t (*ares_dns_query_builder)(
++  ares_dns_record_t **record, const char *name, ares_dns_class_t dnsclass,
++  ares_dns_rec_type_t type, unsigned short id, ares_dns_flags_t flags,
++  size_t max_udp_size);
++/* Check the cookie. */
++typedef ares_bool_t (*ares_fixed_cookie_callback)(
++  const ares_dns_record_t *query, const ares_dns_record_t *reply);
++CARES_EXTERN void ares_set_dns_query_callbacks(
++  ares_channel_t *channel, ares_dns_query_builder builder,
++  ares_fixed_cookie_callback fixed_cookie);
+ /* Report the queued bytes, or zero for checked replies. */
+ typedef void (*ares_raw_dns_callback)(void *arg, ares_socket_t socket,
+                                       const unsigned char *buf, size_t len,
+--- a/src/lib/ares_private.h
++++ b/src/lib/ares_private.h
+@@ -339,6 +339,8 @@
+   ares_raw_dns_callback               raw_dns_cb;
+   ares_dns_write_callback             raw_write_cb;
+   void                               *raw_dns_cb_data;
++  ares_dns_query_builder              query_builder;
++  ares_fixed_cookie_callback          fixed_cookie_cb;
+ 
+   /* TRUE if a reinit is pending.  Reinit spawns a thread to read the system
+    * configuration and then apply the configuration since configuration
+--- a/include/ares_dns_record.h
++++ b/include/ares_dns_record.h
+@@ -590,6 +590,24 @@
+                                                   ares_dns_opcode_t   opcode,
+                                                   ares_dns_rcode_t    rcode);
+ 
++/*! Create a DNS record object for a query. The arguments are the same as
++ *  those for ares_create_query().
++ *
++ *  \param[out] dnsrec       DNS record object to create.
++ *  \param[in]  name         NUL-terminated name for the query.
++ *  \param[in]  dnsclass     Class for the query.
++ *  \param[in]  type         Type for the query.
++ *  \param[in]  id           Identifier for the query.
++ *  \param[in]  flags        Flags for the query.
++ *  \param[in]  max_udp_size Maximum size of a UDP packet for EDNS.
++ *  \return ARES_SUCCESS on success, otherwise an error code.
++ */
++CARES_EXTERN ares_status_t
++  ares_dns_record_create_query(ares_dns_record_t **dnsrec, const char *name,
++                               ares_dns_class_t    dnsclass,
++                               ares_dns_rec_type_t type, unsigned short id,
++                               ares_dns_flags_t flags, size_t max_udp_size);
++
+ /*! Destroy a DNS record object
+  *
+  *  \param[in] dnsrec  Initialized record object
+--- a/src/lib/record/ares_dns_private.h
++++ b/src/lib/record/ares_dns_private.h
+@@ -68,24 +68,6 @@
+ ares_status_t        ares_dns_write_buf_tcp(const ares_dns_record_t *dnsrec,
+                                             ares_buf_t              *buf);
+ 
+-/*! Create a DNS record object for a query. The arguments are the same as
+- *  those for ares_create_query().
+- *
+- *  \param[out] dnsrec       DNS record object to create.
+- *  \param[in]  name         NUL-terminated name for the query.
+- *  \param[in]  dnsclass     Class for the query.
+- *  \param[in]  type         Type for the query.
+- *  \param[in]  id           Identifier for the query.
+- *  \param[in]  flags        Flags for the query.
+- *  \param[in]  max_udp_size Maximum size of a UDP packet for EDNS.
+- *  \return ARES_SUCCESS on success, otherwise an error code.
+- */
+-ares_status_t
+-  ares_dns_record_create_query(ares_dns_record_t **dnsrec, const char *name,
+-                               ares_dns_class_t    dnsclass,
+-                               ares_dns_rec_type_t type, unsigned short id,
+-                               ares_dns_flags_t flags, size_t max_udp_size);
+-
+ /*! Convert the RCODE and ANCOUNT from a DNS query reply into a status code.
+  *
+  *  \param[in] rcode   The RCODE from the reply.
+--- a/src/lib/ares_query.c
++++ b/src/lib/ares_query.c
+@@ -58,6 +58,16 @@
+   ares_free(qquery);
+ }
+ 
++void ares_set_dns_query_callbacks(ares_channel_t *channel,
++                                  ares_dns_query_builder builder,
++                                  ares_fixed_cookie_callback fixed_cookie)
++{
++  ares_channel_lock(channel);
++  channel->query_builder = builder;
++  channel->fixed_cookie_cb = fixed_cookie;
++  ares_channel_unlock(channel);
++}
++
+ ares_status_t ares_query_nolock(ares_channel_t *channel, const char *name,
+                                 ares_dns_class_t     dnsclass,
+                                 ares_dns_rec_type_t  type,
+@@ -67,6 +77,7 @@
+   ares_status_t            status;
+   ares_dns_record_t       *dnsrec = NULL;
+   ares_dns_flags_t         flags  = 0;
++  ares_dns_query_builder   build;
+   ares_query_dnsrec_arg_t *qquery = NULL;
+ 
+   if (channel == NULL || name == NULL || callback == NULL) {
+@@ -83,7 +94,9 @@
+     flags |= ARES_FLAG_RD;
+   }
+ 
+-  status = ares_dns_record_create_query(
++  build  = channel->query_builder ? channel->query_builder
++                                  : ares_dns_record_create_query;
++  status = build(
+     &dnsrec, name, dnsclass, type, 0, flags,
+     (size_t)(channel->flags & ARES_FLAG_EDNS) ? channel->ednspsz : 0);
+   if (status != ARES_SUCCESS) {
+--- a/src/lib/ares_init.c
++++ b/src/lib/ares_init.c
+@@ -519,6 +519,8 @@
+   (*dest)->legacy_sock_funcs_cb_data = src->legacy_sock_funcs_cb_data;
+   (*dest)->server_state_cb           = src->server_state_cb;
+   (*dest)->server_state_cb_data      = src->server_state_cb_data;
++  (*dest)->query_builder             = src->query_builder;
++  (*dest)->fixed_cookie_cb           = src->fixed_cookie_cb;
+   /* With an event thread these callbacks belong to the source's event
+    * thread; the new channel already has its own */
+   if (!(src->optmask & ARES_OPT_EVENT_THREAD)) {

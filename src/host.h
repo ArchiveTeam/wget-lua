@@ -82,10 +82,23 @@ enum {
   LH_BIND    = 2,
   LH_REFRESH = 4
 };
+
+enum subnet_list_type {
+  SUBNET_LIST_ACCEPT,
+  SUBNET_LIST_DEFER,
+  SUBNET_LIST_PREFER,
+  SUBNET_LIST_REJECT
+};
+
+#ifdef HAVE_LIBCARES
+bool init_dns (void);
+#endif
 struct address_list *lookup_host (const char *, int);
 
 void address_list_get_bounds (const struct address_list *, int *, int *);
 const ip_address *address_list_address_at (const struct address_list *, int);
+const char *address_list_dns_record_id_at (const struct address_list *, int);
+int address_list_pos_for_ip (const struct address_list *, const ip_address *);
 bool address_list_contains (const struct address_list *, const ip_address *);
 void address_list_set_faulty (struct address_list *, int);
 void address_list_set_connected (struct address_list *);
@@ -93,7 +106,7 @@ bool address_list_connected_p (const struct address_list *);
 void address_list_release (struct address_list *);
 void address_list_rotate (struct address_list *);
 
-bool init_user_subnets_list (const char *, char **);
+bool init_user_subnets_list (enum subnet_list_type, char **);
 void init_reserved_ips ();
 bool is_accepted_ip_address (const ip_address *);
 bool is_rejected_ip_address (const ip_address *);

@@ -33,6 +33,9 @@ as that of the covered work.  */
 
 #include "hsts.h"
 
+/* Lowercased request HTTP protocol. */
+#define REQUEST_PROTOCOL "http/1.1"
+
 typedef enum
 {
   ENC_INVALID = -1,             /* invalid encoding */
@@ -45,6 +48,12 @@ typedef enum
 } encoding_t;
 
 struct url;
+struct request;
+struct response;
+
+enum rp {
+  rel_none, rel_name, rel_value, rel_both
+};
 
 struct http_header
 {
@@ -107,6 +116,20 @@ typedef struct {
   const char *b, *e;
 } param_token;
 bool extract_param (const char **, param_token *, param_token *, char, bool *);
+char *http_format_host_header (const struct url *);
+struct request *request_new (const char *, char *);
+void request_set_header (struct request *, const char *, const char *, enum rp);
+void request_set_user_header (struct request *, const char *);
+int request_send (const struct request *, int, const unsigned char *, size_t,
+                  FILE *, char **);
+void request_free (struct request **);
+char *read_http_response_head (int);
+struct response *resp_new (char *);
+int resp_header_locate (const struct response *, const char *, int,
+                        const char **, const char **);
+char *resp_header_strdup (const struct response *, const char *);
+int resp_status (const struct response *, char **, const char **);
+void resp_free (struct response **);
 struct http_header *http_parse_raw_headers (const char *raw_headers,
                                             char **status_line_out);
 

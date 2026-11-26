@@ -1,0 +1,36 @@
+--- a/include/ares.h
++++ b/include/ares.h
+@@ -556,6 +556,10 @@
+                                                     ares_sock_create_callback callback,
+                                                     void                     *user_data);
+ 
++/* Set the transport method for a new query. */
++CARES_EXTERN ares_bool_t ares_set_query_tcp(ares_channel_t *channel,
++                                            ares_bool_t tcp);
++
+ CARES_EXTERN void          ares_set_socket_configure_callback(
+            ares_channel_t *channel, ares_sock_config_callback callback, void *user_data);
+ 
+--- a/src/lib/ares_init.c
++++ b/src/lib/ares_init.c
+@@ -573,6 +573,20 @@
+   return (int)rc; /* everything went fine */
+ }
+ 
++ares_bool_t ares_set_query_tcp(ares_channel_t *channel, ares_bool_t tcp)
++{
++  ares_bool_t previous;
++  ares_channel_lock(channel);
++  previous = (channel->flags & ARES_FLAG_USEVC) ? ARES_TRUE : ARES_FALSE;
++  if (tcp) {
++    channel->flags |= ARES_FLAG_USEVC;
++  } else {
++    channel->flags &= ~ARES_FLAG_USEVC;
++  }
++  ares_channel_unlock(channel);
++  return previous;
++}
++
+ void ares_set_local_ip4(ares_channel_t *channel, unsigned int local_ip)
+ {
+   if (channel == NULL) {

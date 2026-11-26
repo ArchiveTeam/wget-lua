@@ -107,8 +107,11 @@ CMD_DECLARE (cmd_spec_impersonate);
 CMD_DECLARE (cmd_spec_tls_impersonate);
 #endif
 CMD_DECLARE (cmd_spec_dirstruct);
+#ifdef HAVE_LIBCARES
+CMD_DECLARE (cmd_spec_dns_policy);
+CMD_DECLARE (cmd_spec_dns_list);
+#endif
 CMD_DECLARE (cmd_spec_header);
-CMD_DECLARE (cmd_spec_warc_header);
 CMD_DECLARE (cmd_spec_htmlify);
 CMD_DECLARE (cmd_spec_mirror);
 CMD_DECLARE (cmd_spec_prefer_family);
@@ -189,14 +192,36 @@ static const struct {
   { "cutdirs",          &opt.cut_dirs,          cmd_number },
   { "debug",            &opt.debug,             cmd_boolean },
   { "defaultpage",      &opt.default_page,      cmd_string },
+  { "defersubnets",     &opt.defer_subnets,     cmd_vector },
   { "deleteafter",      &opt.delete_after,      cmd_boolean },
   { "dirprefix",        &opt.dir_prefix,        cmd_directory },
   { "dirstruct",        NULL,                   cmd_spec_dirstruct },
+#ifdef HAVE_LIBCARES
+  { "dnsbootstrappolicy", &opt.dns_bootstrap_policy, cmd_spec_dns_policy },
+  { "dnsbootstrapservers", &opt.dns_bootstrap_servers, cmd_string },
+#endif
   { "dnscache",         &opt.dns_cache,         cmd_boolean },
 #ifdef HAVE_LIBCARES
+# ifdef HAVE_SSL
+  { "dnscheckcertificate", &opt.dns_check_cert, cmd_check_cert },
+# endif
+  { "dnsedns",          &opt.dns_edns,          cmd_boolean },
+  { "dnsednsfallback",  &opt.dns_edns_fallback, cmd_boolean },
+  { "dnsednsoption",    &opt.dns_edns_options,  cmd_spec_dns_list },
+  { "dnsrequestflags",  &opt.dns_request_flags, cmd_spec_dns_list },
+  { "dnsresolverippolicy", &opt.dns_resolver_ip_policy, cmd_spec_dns_policy },
+  { "dnsresolverpolicy", &opt.dns_resolver_policy, cmd_spec_dns_policy },
+  { "dnssearch",        &opt.dns_search,        cmd_boolean },
   { "dnsservers",       &opt.dns_servers,       cmd_string },
+  { "dnstcp",           &opt.dns_tcp,           cmd_boolean },
+  { "dnstcpfallback",   &opt.dns_tcp_fallback,  cmd_boolean },
 #endif
   { "dnstimeout",       &opt.dns_timeout,       cmd_time },
+#ifdef HAVE_LIBCARES
+  { "dohheader",        &opt.doh_headers,       cmd_spec_header },
+  { "dohkeepalive",     &opt.doh_keep_alive,    cmd_boolean },
+  { "dohmethod",        &opt.doh_method,        cmd_string_uppercase },
+#endif
   { "domains",          &opt.domains,           cmd_vector },
   { "dotbytes",         &opt.dot_bytes,         cmd_bytes },
   { "dotsinline",       &opt.dots_in_line,      cmd_number },
@@ -226,7 +251,7 @@ static const struct {
 #endif /* def __VMS */
   { "ftpuser",          &opt.ftp_user,          cmd_string },
   { "glob",             &opt.ftp_glob,          cmd_boolean },
-  { "header",           NULL,                   cmd_spec_header },
+  { "header",           &opt.user_headers,      cmd_spec_header },
 #ifdef HAVE_LIBCARES
   { "hostlookups",      &opt.host_lookups,      cmd_vector },
   { "hostsfile",        &opt.hosts_file,        cmd_file },
@@ -305,6 +330,7 @@ static const struct {
 #ifdef HAVE_METALINK
   { "preferredlocation", &opt.preferred_location, cmd_string },
 #endif
+  { "prefersubnets",    &opt.prefer_subnets,    cmd_vector },
   { "preservepermissions", &opt.preserve_perm,  cmd_boolean },
 #ifdef HAVE_SSL
   { "privatekey",       &opt.private_key,       cmd_file },
@@ -353,6 +379,7 @@ static const struct {
   { "serverresponse",   &opt.server_response,   cmd_boolean },
   { "showalldnsentries", &opt.show_all_dns_entries, cmd_boolean },
   { "showprogress",     &opt.show_progress,     cmd_spec_progressdisp },
+  { "shuffledns",       &opt.shuffle_dns,       cmd_boolean },
   { "spanhosts",        &opt.spanhost,          cmd_boolean },
   { "spider",           &opt.spider,            cmd_boolean },
   { "startpos",         &opt.start_pos,         cmd_bytes },
@@ -390,8 +417,12 @@ static const struct {
   { "warcdedupminsize", &opt.warc_dedup_min_size, cmd_number },
   { "warcdedupurlagnostic", &opt.warc_dedup_url_agnostic, cmd_boolean },
   { "warcdigests",      &opt.warc_digests_enabled, cmd_boolean },
+#ifdef HAVE_LIBCARES
+  { "warcdnsrequestresponse", &opt.warc_dns_request_response, cmd_boolean },
+  { "warcdnsresource",  &opt.warc_dns_resource,  cmd_boolean },
+#endif
   { "warcfile",         &opt.warc_filename,     cmd_file },
-  { "warcheader",       NULL,                   cmd_spec_warc_header },
+  { "warcheader",       &opt.warc_user_headers, cmd_spec_header },
   { "warcitemname",     &opt.warc_item_name,    cmd_string },
   { "warckeeplog",      &opt.warc_keep_log,     cmd_boolean },
   { "warcmaxsize",      &opt.warc_maxsize,      cmd_bytes },
@@ -458,6 +489,13 @@ defaults (void)
   opt.ftp_glob = true;
   opt.htmlify = true;
   opt.http_keep_alive = true;
+#ifdef HAVE_LIBCARES
+  opt.dns_edns = true;
+  opt.dns_edns_fallback = true;
+  opt.dns_search = true;
+  opt.dns_tcp_fallback = true;
+  opt.doh_keep_alive = true;
+#endif
   opt.use_proxy = true;
   opt.convert_file_only = false;
   opt.no_links_ordering = false;
@@ -480,6 +518,9 @@ defaults (void)
   opt.reject_reserved_subnets = false;
 
   opt.dns_cache = true;
+#ifdef HAVE_LIBCARES
+  opt.doh_method = xstrdup ("POST");
+#endif
   opt.ftp_pasv = true;
   /* 2014-09-07  Darshit Shah  <darnir@gmail.com>
    * opt.retr_symlinks is set to true by default. Creating symbolic links on the
@@ -500,6 +541,9 @@ defaults (void)
 
 #ifdef HAVE_SSL
   opt.check_cert = CHECK_CERT_ON;
+# ifdef HAVE_LIBCARES
+  opt.dns_check_cert = CHECK_CERT_ON;
+# endif
 # if !defined(HAVE_LIBNSS)
   opt.ftps_resume_ssl = true;
 # else
@@ -562,6 +606,8 @@ defaults (void)
   opt.warc_dedup_url_agnostic = false;
   opt.warc_digests_enabled = true;
   opt.warc_cdx_enabled = false;
+  opt.warc_dns_request_response = false;
+  opt.warc_dns_resource = true;
   opt.warc_cdx_dedup_filename = NULL;
   opt.warc_tempdir = NULL;
   opt.warc_keep_log = true;
@@ -1610,44 +1656,31 @@ cmd_spec_dirstruct (const char *com, const char *val, void *place_ignored _GL_UN
 }
 
 static bool
-cmd_spec_header (const char *com, const char *val, void *place_ignored _GL_UNUSED)
+cmd_spec_header (const char *com, const char *val, void *place)
 {
+  char ***headers = place;
+
   /* Empty value means reset the list of headers. */
   if (*val == '\0')
     {
-      free_vec (opt.user_headers);
-      opt.user_headers = NULL;
+      free_vec (*headers);
+      *headers = NULL;
       return true;
     }
 
   if (!check_user_specified_header (val))
     {
-      fprintf (stderr, _("%s: %s: Invalid header %s.\n"),
-               exec_name, com, quote (val));
+      const char *message = _("%s: %s: Invalid header %s.\n");
+      if (headers == &opt.warc_user_headers)
+        message = _("%s: %s: Invalid WARC header %s.\n");
+#ifdef HAVE_LIBCARES
+      else if (headers == &opt.doh_headers)
+        message = _("%s: %s: Invalid DoH header %s.\n");
+#endif
+      fprintf (stderr, message, exec_name, com, quote (val));
       return false;
     }
-  opt.user_headers = vec_append (opt.user_headers, val);
-  return true;
-}
-
-static bool
-cmd_spec_warc_header (const char *com, const char *val, void *place_ignored _GL_UNUSED)
-{
-  /* Empty value means reset the list of headers. */
-  if (*val == '\0')
-    {
-      free_vec (opt.warc_user_headers);
-      opt.warc_user_headers = NULL;
-      return true;
-    }
-
-  if (!check_user_specified_header (val))
-    {
-      fprintf (stderr, _("%s: %s: Invalid WARC header %s.\n"),
-               exec_name, com, quote (val));
-      return false;
-    }
-  opt.warc_user_headers = vec_append (opt.warc_user_headers, val);
+  *headers = vec_append (*headers, val);
   return true;
 }
 
@@ -1681,6 +1714,41 @@ cmd_spec_mirror (const char *com, const char *val, void *place_ignored _GL_UNUSE
     }
   return true;
 }
+
+#ifdef HAVE_LIBCARES
+static bool
+cmd_spec_dns_policy (const char *com, const char *val, void *place)
+{
+  static const struct decode_item choices[] = {
+    { "default", DNS_ANSWER_DEFAULT },
+    { "first-positive", DNS_ANSWER_FIRST_POSITIVE },
+    { "collect-all", DNS_ANSWER_COLLECT_ALL }
+  };
+  int policy;
+
+  if (!decode_string (val, choices, countof (choices), &policy))
+    {
+      fprintf (stderr, _("%s: %s: Invalid value %s.\n"), exec_name, com, quote (val));
+      return false;
+    }
+  *(enum dns_policy *) place = policy;
+
+  return true;
+}
+
+/* Keep each comma-separated list together until the DNS options are parsed. */
+static bool
+cmd_spec_dns_list (const char *com, const char *val, void *place)
+{
+  char ***lists = place;
+
+  if (!*val)
+    return cmd_vector (com, val, place);
+
+  *lists = vec_append (*lists, val);
+  return true;
+}
+#endif
 
 /* Validate --prefer-family and set the choice.  Allowed values are
    "IPv4", "IPv6", and "none".  */
@@ -2116,6 +2184,8 @@ cleanup (void)
   xfree (opt.acceptregex_s);
   xfree (opt.rejectregex_s);
   free_vec (opt.accept_subnets);
+  free_vec (opt.defer_subnets);
+  free_vec (opt.prefer_subnets);
   free_vec (opt.reject_subnets);
   free_vec (opt.accepts);
   free_vec (opt.rejects);
@@ -2146,6 +2216,9 @@ cleanup (void)
   xfree (opt.http_passwd);
   xfree (opt.dot_style);
   free_vec (opt.user_headers);
+#ifdef HAVE_LIBCARES
+  free_vec (opt.doh_headers);
+#endif
   free_vec (opt.warc_user_headers);
 # ifdef HAVE_SSL
   xfree (opt.cert_file);
@@ -2187,18 +2260,15 @@ cleanup (void)
   ptimer_destroy (timer); timer = NULL;
 
 #ifdef HAVE_LIBCARES
-#include <ares.h>
-  {
-    extern ares_channel ares;
-
-    xfree (opt.bind_dns_address);
-    xfree (opt.dns_servers);
-    xfree (opt.hosts_file);
-    xfree (opt.resolvconf_file);
-    free_vec (opt.host_lookups);
-    ares_destroy (ares);
-    ares_library_cleanup ();
-  }
+  xfree (opt.bind_dns_address);
+  xfree (opt.dns_servers);
+  free_vec (opt.dns_request_flags);
+  free_vec (opt.dns_edns_options);
+  xfree (opt.dns_bootstrap_servers);
+  xfree (opt.doh_method);
+  xfree (opt.hosts_file);
+  xfree (opt.resolvconf_file);
+  free_vec (opt.host_lookups);
 #endif
 
   quotearg_free ();
