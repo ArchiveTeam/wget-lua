@@ -237,7 +237,7 @@ _Noreturn static void print_version (void);
 #endif
 
 struct cmdline_option {
-  char long_name[MAX_LONGOPTION];
+  char long_name[MAX_LONGOPTION + 1];
   char short_name;
   enum {
     OPT_VALUE,
@@ -544,7 +544,7 @@ static struct option long_options[2 * countof (option_data) + 1];
 static char short_options[128];
 
 /* Mapping between short option chars and option_data indices. */
-static unsigned char optmap[96];
+static int optmap[96];
 
 /* Marker for `--no-FOO' values in long_options.  */
 #define BOOLEAN_NEG_MARKER 1024
