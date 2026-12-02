@@ -45,6 +45,7 @@ as that of the covered work.  */
 #include "http.h"
 #include "hsts.h"
 #include "utils.h"
+#include "init.h"
 #include "url.h"
 #include "host.h"
 #include "retr.h"
@@ -1933,44 +1934,68 @@ read_response_body (struct http_stat *hs, int sock, FILE *fp, wgint contlen,
     request_set_header (req, "User-Agent", opt.useragent, rel_none);     \
 } while (0)
 
-/* Set Firefox HTTP headers, currently Firefox 148. The Sec-*, Priority,
+struct firefox_h1_header
+{
+  const char *name;
+  const char *value;
+  bool top_level_only;
+  bool https_only;
+};
+
+static const struct firefox_h1_list firefox_h1_headers[] = {
+  { 148, (const struct firefox_h1_header[]) {
+    { "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:%d.0) Gecko/20100101 Firefox/%d.0",
+      false, false },
+    { "Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", false, false },
+    { "Accept-Language", "en-US,en;q=0.9", false, false },
+    { "Accept-Encoding", "gzip, deflate", false, false },
+    { "Accept-Encoding", "gzip, deflate, br, zstd", false, true },
+    { "Connection", "keep-alive", false, false },
+    { "Upgrade-Insecure-Requests", "1", true, false },
+    { "Sec-Fetch-Dest", "document", true, true },
+    { "Sec-Fetch-Mode", "navigate", true, true },
+    { "Sec-Fetch-Site", "none", true, true },
+    { "Sec-Fetch-User", "?1", true, true },
+    { "Priority", "u=0, i", true, false },
+    { NULL }
+  } },
+  { 162, NULL }
+};
+
+/* Set Firefox HTTP/1.1 headers. The Sec-*, Priority,
    and Upgrade-Insecure-Requests are currently only set on the top level URL
    to be retrieved. */
 static void
-http_apply_firefox_h1_headers (struct request *req, struct http_stat *hs,
-                               bool head_only)
+http_apply_firefox_h1_headers (struct request *req, const struct url *u,
+                               struct http_stat *hs, bool head_only)
 {
-  static const struct
-  {
-    const char *name;
-    const char *value;
-    bool top_level_only;
-  } firefox_h1_headers[] = {
-    { "User-Agent",
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:148.0) Gecko/20100101 Firefox/148.0",
-      false },
-    { "Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      false },
-    { "Accept-Language", "en-US,en;q=0.9", false },
-    { "Accept-Encoding", "gzip, deflate, br, zstd", false },
-    { "Connection", "keep-alive", false },
-    { "Upgrade-Insecure-Requests", "1", true },
-    { "Sec-Fetch-Dest", "document", true },
-    { "Sec-Fetch-Mode", "navigate", true },
-    { "Sec-Fetch-Site", "none", true },
-    { "Sec-Fetch-User", "?1", true },
-    { "Priority", "u=0, i", true }
-  };
   bool top_level = !hs->referer && !head_only;
-  int i;
+  bool https = false;
+  int major = atoi (opt.http_impersonate + strlen ("firefox"));
+  const struct firefox_h1_header *header = firefox_h1_values (firefox_h1_headers, major);
 
-  for (i = 0; i < countof (firefox_h1_headers); i++)
-    if (!firefox_h1_headers[i].top_level_only || top_level)
-      request_set_header (req, firefox_h1_headers[i].name,
-                          firefox_h1_headers[i].value, rel_none);
+#ifdef HAVE_SSL
+  https = u->scheme == SCHEME_HTTPS;
+#endif
+  for (; header->name; header++)
+    {
+      if ((header->top_level_only && !top_level)
+          || (header->https_only && !https))
+        continue;
 
-  if (opt.useragent && *opt.useragent)
-    request_set_header (req, "User-Agent", opt.useragent, rel_none);
+      if (strcmp (header->name, "User-Agent") == 0)
+        {
+          if (opt.useragent && *opt.useragent)
+            request_set_header (req, header->name, opt.useragent, rel_none);
+          else
+            request_set_header (req, header->name,
+                                aprintf (header->value, major, major), rel_value);
+        }
+      else
+        request_set_header (req, header->name, header->value, rel_none);
+    }
+
+  request_set_header (req, "Referer", hs->referer, rel_none);
 }
 
 #ifdef HAVE_LIBZ
@@ -2100,7 +2125,8 @@ initialize_request (const struct url *u, struct http_stat *hs, int *dt, struct u
   /* Generate the Host header, HOST:PORT. */
   request_set_header (req, "Host", http_format_host_header (u), rel_value);
 
-  request_set_header (req, "Referer", hs->referer, rel_none);
+  if (!opt.http_impersonate)
+    request_set_header (req, "Referer", hs->referer, rel_none);
   if (*dt & SEND_NOCACHE)
     {
       /* Cache-Control MUST be obeyed by all HTTP/1.1 caching mechanisms...  */
@@ -2128,12 +2154,12 @@ initialize_request (const struct url *u, struct http_stat *hs, int *dt, struct u
                         aprintf ("bytes=%s-",
                                  number_to_static_string (hs->restval)),
                         rel_value);
-  SET_USER_AGENT (req);
-  request_set_header (req, "Accept", "*/*", rel_none);
   if (opt.http_impersonate)
-    http_apply_firefox_h1_headers (req, hs, head_only);
+    http_apply_firefox_h1_headers (req, u, hs, head_only);
   else
     {
+      SET_USER_AGENT (req);
+      request_set_header (req, "Accept", "*/*", rel_none);
 #ifdef HAVE_LIBZ
       if (opt.compression != compression_none)
         request_set_header (req, "Accept-Encoding",

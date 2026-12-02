@@ -1890,22 +1890,40 @@ cmd_spec_report_speed (const char *com, const char *val, void *place_ignored _GL
   return opt.report_bps;
 }
 
+/* Find the values in a list for the major version of Firefox. */
+const void *
+firefox_h1_values (const struct firefox_h1_list *lists, int major)
+{
+  for (; lists->values; lists++)
+    if (lists->min_version <= major && major < lists[1].min_version)
+      return lists->values;
+  return NULL;
+}
+
 static bool
 cmd_spec_impersonate_profile (const char *com, const char *val, void *place)
 {
+  static const char *const firefox_h1_profiles[] = {
+    "firefox148-h1", "firefox149-h1", "firefox150-h1", "firefox151-h1",
+    "firefox152-h1", "firefox153-h1", "firefox154-h1", "firefox155-h1",
+    "firefox156-h1", "firefox157-h1", "firefox158-h1", "firefox159-h1",
+    "firefox160-h1", "firefox161-h1"
+  };
   char **pstring = (char **) place;
 
-  if (c_strcasecmp (val, "firefox-h1") != 0
-      && c_strcasecmp (val, "firefox148-h1") != 0)
-    {
-      fprintf (stderr, _("%s: %s: Invalid value %s.\n"),
-               exec_name, com, quote (val));
-      return false;
-    }
+  if (c_strcasecmp (val, "firefox-h1") == 0)
+    val = firefox_h1_profiles[countof (firefox_h1_profiles) - 1];
 
-  xfree (*pstring);
-  *pstring = xstrdup ("firefox148-h1");
-  return true;
+  for (size_t i = 0; i < countof (firefox_h1_profiles); i++)
+    if (c_strcasecmp (val, firefox_h1_profiles[i]) == 0)
+      {
+        xfree (*pstring);
+        *pstring = xstrdup (firefox_h1_profiles[i]);
+        return true;
+      }
+
+  fprintf (stderr, _("%s: %s: Invalid value %s.\n"), exec_name, com, quote (val));
+  return false;
 }
 
 static bool

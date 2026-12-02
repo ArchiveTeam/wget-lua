@@ -53,7 +53,8 @@ EXTRA_DIST = MAILING-LIST \
              patches/c-ares-1.34.9/0005-cookie-policy.patch \
              patches/c-ares-1.34.9/0006-query-transport.patch \
              patches/c-ares-1.34.9/0007-dns-header-z.patch \
-             patches/c-ares-1.34.9/0008-repeat-edns-options.patch
+             patches/c-ares-1.34.9/0008-repeat-edns-options.patch \
+             patches/nss-3.134/0001-legacy-grease-ech-padding.patch
 
 CLEANFILES = *~ *.bak $(DISTNAME).tar.gz
 DISTCLEANFILES = po/stamp-po gnulib_po/stamp-po

@@ -31,6 +31,14 @@ as that of the covered work.  */
 #ifndef INIT_H
 #define INIT_H
 
+struct firefox_h1_list
+{
+  int min_version;
+  const void *values;
+};
+
+const void *firefox_h1_values (const struct firefox_h1_list *, int);
+
 char *ajoin_dir_file (const char *, const char *);
 char *wgetrc_env_file_name (void);
 char *wgetrc_user_file_name (void);

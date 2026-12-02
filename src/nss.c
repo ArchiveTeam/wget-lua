@@ -44,6 +44,7 @@
 #include "ptimer.h"
 #include "ssl.h"
 #include "utils.h"
+#include "init.h"
 
 #ifdef WINDOWS
 # include <w32sock.h>
@@ -475,97 +476,199 @@ nss_zstd_certificate_decode (const SECItem *input, unsigned char *output,
   return SECSuccess;
 }
 
-static const SSLNamedGroup firefox_h1_named_groups[] = {
-  ssl_grp_kem_mlkem768x25519,
-  ssl_grp_ec_curve25519,
-  ssl_grp_ec_secp256r1,
-  ssl_grp_ec_secp384r1,
-  ssl_grp_ec_secp521r1,
-  ssl_grp_ffdhe_2048,
-  ssl_grp_ffdhe_3072
+static const struct firefox_h1_list firefox_h1_named_groups[] = {
+  { 148, (const SSLNamedGroup[]) {
+    ssl_grp_kem_mlkem768x25519,
+    ssl_grp_ec_curve25519,
+    ssl_grp_ec_secp256r1,
+    ssl_grp_ec_secp384r1,
+    ssl_grp_ec_secp521r1,
+    ssl_grp_ffdhe_2048,
+    ssl_grp_ffdhe_3072,
+    0
+  } },
+  { 156, (const SSLNamedGroup[]) {
+    ssl_grp_kem_mlkem768x25519,
+    ssl_grp_ec_curve25519,
+    ssl_grp_ec_secp256r1,
+    ssl_grp_ec_secp384r1,
+    ssl_grp_ec_secp521r1,
+    0
+  } },
+  { 162, NULL }
 };
 
-static const SSLSignatureScheme firefox_h1_signatures[] = {
-  ssl_sig_ecdsa_secp256r1_sha256,
-  ssl_sig_ecdsa_secp384r1_sha384,
-  ssl_sig_ecdsa_secp521r1_sha512,
-  ssl_sig_rsa_pss_sha256,
-  ssl_sig_rsa_pss_sha384,
-  ssl_sig_rsa_pss_sha512,
-  ssl_sig_rsa_pkcs1_sha256,
-  ssl_sig_rsa_pkcs1_sha384,
-  ssl_sig_rsa_pkcs1_sha512,
-  ssl_sig_ecdsa_sha1,
-  ssl_sig_rsa_pkcs1_sha1
+static const struct firefox_h1_list firefox_h1_signatures[] = {
+  { 148, (const SSLSignatureScheme[]) {
+    ssl_sig_ecdsa_secp256r1_sha256,
+    ssl_sig_ecdsa_secp384r1_sha384,
+    ssl_sig_ecdsa_secp521r1_sha512,
+    ssl_sig_rsa_pss_sha256,
+    ssl_sig_rsa_pss_sha384,
+    ssl_sig_rsa_pss_sha512,
+    ssl_sig_rsa_pkcs1_sha256,
+    ssl_sig_rsa_pkcs1_sha384,
+    ssl_sig_rsa_pkcs1_sha512,
+    ssl_sig_ecdsa_sha1,
+    ssl_sig_rsa_pkcs1_sha1,
+    0
+  } },
+  { 162, NULL }
 };
 
-static const PRUint16 firefox_h1_ciphers[] = {
-  TLS_AES_128_GCM_SHA256,
-  TLS_CHACHA20_POLY1305_SHA256,
-  TLS_AES_256_GCM_SHA384,
-  TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-  TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-  TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-  TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-  TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-  TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-  TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
-  TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
-  TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
-  TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
-  TLS_RSA_WITH_AES_128_GCM_SHA256,
-  TLS_RSA_WITH_AES_256_GCM_SHA384,
-  TLS_RSA_WITH_AES_128_CBC_SHA,
-  TLS_RSA_WITH_AES_256_CBC_SHA
+static const struct firefox_h1_list firefox_h1_ciphers[] = {
+  { 148, (const PRUint16[]) {
+    TLS_AES_128_GCM_SHA256,
+    TLS_CHACHA20_POLY1305_SHA256,
+    TLS_AES_256_GCM_SHA384,
+    TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
+    TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
+    TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+    TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+    TLS_RSA_WITH_AES_128_GCM_SHA256,
+    TLS_RSA_WITH_AES_256_GCM_SHA384,
+    TLS_RSA_WITH_AES_128_CBC_SHA,
+    TLS_RSA_WITH_AES_256_CBC_SHA,
+    0
+  } },
+  /* Actually 150.0.2, but tracking major versions only, so here 151.0. */
+  { 151, (const PRUint16[]) {
+    TLS_AES_128_GCM_SHA256,
+    TLS_CHACHA20_POLY1305_SHA256,
+    TLS_AES_256_GCM_SHA384,
+    TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
+    TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+    TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+    TLS_RSA_WITH_AES_128_GCM_SHA256,
+    TLS_RSA_WITH_AES_256_GCM_SHA384,
+    TLS_RSA_WITH_AES_128_CBC_SHA,
+    TLS_RSA_WITH_AES_256_CBC_SHA,
+    0
+  } },
+  { 154, (const PRUint16[]) {
+    TLS_AES_128_GCM_SHA256,
+    TLS_CHACHA20_POLY1305_SHA256,
+    TLS_AES_256_GCM_SHA384,
+    TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+    TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+    TLS_RSA_WITH_AES_128_GCM_SHA256,
+    TLS_RSA_WITH_AES_256_GCM_SHA384,
+    TLS_RSA_WITH_AES_128_CBC_SHA,
+    TLS_RSA_WITH_AES_256_CBC_SHA,
+    0
+  } },
+  { 162, NULL }
 };
 
-static const unsigned char firefox_h1_alpn[] = "\010http/1.1";
-
-static const SSLCertificateCompressionAlgorithm firefox_h1_compressions[] = {
-  { 1, "zlib", NULL, nss_zlib_certificate_decode },
-  { 2, "brotli", NULL, nss_brotli_certificate_decode },
-  { 3, "zstd", NULL, nss_zstd_certificate_decode }
+static const struct firefox_h1_list firefox_h1_alpn[] = {
+  { 148, "\010http/1.1" },
+  { 162, NULL }
 };
 
-static const struct
+static const struct firefox_h1_list firefox_h1_compressions[] = {
+  { 148, (const SSLCertificateCompressionAlgorithm[]) {
+    { 1, "zlib", NULL, nss_zlib_certificate_decode },
+    { 2, "brotli", NULL, nss_brotli_certificate_decode },
+    { 3, "zstd", NULL, nss_zstd_certificate_decode },
+    { 0 }
+  } },
+  { 162, NULL }
+};
+
+struct firefox_h1_option
 {
   PRInt32 option;
   PRBool value;
-} firefox_h1_options[] = {
-  { SSL_ENABLE_SESSION_TICKETS, PR_TRUE },
-  { SSL_ENABLE_TLS13_COMPAT_MODE, PR_TRUE },
-  { SSL_REQUIRE_SAFE_NEGOTIATION, PR_FALSE },
-  { SSL_ENABLE_EXTENDED_MASTER_SECRET, PR_TRUE },
-  { SSL_ENABLE_HELLO_DOWNGRADE_CHECK, PR_TRUE },
-  { SSL_ENABLE_0RTT_DATA, PR_TRUE },
-  { SSL_ENABLE_DELEGATED_CREDENTIALS, PR_TRUE },
-  { SSL_ENABLE_SIGNED_CERT_TIMESTAMPS, PR_TRUE },
-  { SSL_ENABLE_OCSP_STAPLING, PR_TRUE }
 };
 
-/* The following is for Firefox 148.0 with HTTP/2 and HTTP/3 disabled,
+static const struct firefox_h1_list firefox_h1_options[] = {
+  { 148, (const struct firefox_h1_option[]) {
+    { SSL_ENABLE_SESSION_TICKETS, PR_TRUE },
+    { SSL_ENABLE_TLS13_COMPAT_MODE, PR_TRUE },
+    { SSL_REQUIRE_SAFE_NEGOTIATION, PR_FALSE },
+    { SSL_ENABLE_EXTENDED_MASTER_SECRET, PR_TRUE },
+    { SSL_ENABLE_HELLO_DOWNGRADE_CHECK, PR_TRUE },
+    { SSL_ENABLE_0RTT_DATA, PR_TRUE },
+#ifdef SSL_WGET_LEGACY_GREASE_ECH_PADDING
+    { SSL_WGET_LEGACY_GREASE_ECH_PADDING, PR_TRUE },
+#endif
+    { SSL_ENABLE_DELEGATED_CREDENTIALS, PR_TRUE },
+    { SSL_ENABLE_SIGNED_CERT_TIMESTAMPS, PR_TRUE },
+    { SSL_ENABLE_OCSP_STAPLING, PR_TRUE },
+    { 0 }
+  } },
+  { 155, (const struct firefox_h1_option[]) {
+    { SSL_ENABLE_SESSION_TICKETS, PR_TRUE },
+    { SSL_ENABLE_TLS13_COMPAT_MODE, PR_TRUE },
+    { SSL_REQUIRE_SAFE_NEGOTIATION, PR_FALSE },
+    { SSL_ENABLE_EXTENDED_MASTER_SECRET, PR_TRUE },
+    { SSL_ENABLE_HELLO_DOWNGRADE_CHECK, PR_TRUE },
+    { SSL_ENABLE_0RTT_DATA, PR_TRUE },
+#ifdef SSL_WGET_LEGACY_GREASE_ECH_PADDING
+    { SSL_WGET_LEGACY_GREASE_ECH_PADDING, PR_FALSE },
+#endif
+    { SSL_ENABLE_DELEGATED_CREDENTIALS, PR_TRUE },
+    { SSL_ENABLE_SIGNED_CERT_TIMESTAMPS, PR_TRUE },
+    { SSL_ENABLE_OCSP_STAPLING, PR_TRUE },
+    { 0 }
+  } },
+  { 162, NULL }
+};
+
+/* The following is for Firefox with HTTP/2 and HTTP/3 disabled,
    with a fresh session, and no private browsing. */
 static SECStatus
 nss_set_firefox_h1_model (PRFileDesc *model)
 {
+  int major = atoi (opt.tls_impersonate + strlen ("firefox"));
+
+  const SSLNamedGroup *groups = firefox_h1_values (firefox_h1_named_groups, major);
+  const SSLSignatureScheme *signatures = firefox_h1_values (firefox_h1_signatures, major);
+  const PRUint16 *ciphers = firefox_h1_values (firefox_h1_ciphers, major);
+  const char *alpn = firefox_h1_values (firefox_h1_alpn, major);
+  const SSLCertificateCompressionAlgorithm *compressions =
+    firefox_h1_values (firefox_h1_compressions, major);
+  const struct firefox_h1_option *options = firefox_h1_values (firefox_h1_options, major);
   const PRUint16 *implemented;
   const PRUint16 num_implemented = SSL_GetNumImplementedCiphers ();
+
+  unsigned int ngroups = 0;
+  unsigned int nsignatures = 0;
   unsigned int i;
 
-  if (SSL_NamedGroupConfig (model, firefox_h1_named_groups,
-                            countof (firefox_h1_named_groups)) != SECSuccess
+  while (groups[ngroups])
+    ngroups++;
+  while (signatures[nsignatures])
+    nsignatures++;
+
+  if (SSL_NamedGroupConfig (model, groups, ngroups) != SECSuccess
       || SSL_SendAdditionalKeyShares (model, 2) != SECSuccess
       || SSL_OptionSet (model, SSL_ENABLE_ALPN, PR_TRUE) != SECSuccess
-      || SSL_SetNextProtoNego (model, firefox_h1_alpn,
-                               sizeof (firefox_h1_alpn) - 1) != SECSuccess
-      || SSL_SignatureSchemePrefSet (model, firefox_h1_signatures,
-                                     countof (firefox_h1_signatures)) != SECSuccess)
+      || SSL_SetNextProtoNego (model, (const unsigned char *) alpn, strlen (alpn)) != SECSuccess
+      || SSL_SignatureSchemePrefSet (model, signatures, nsignatures) != SECSuccess)
     return SECFailure;
 
-  for (i = 0; i < countof (firefox_h1_compressions); i++)
+  for (i = 0; compressions[i].name; i++)
     {
-      SSLCertificateCompressionAlgorithm compression = firefox_h1_compressions[i];
-
+      SSLCertificateCompressionAlgorithm compression = compressions[i];
       if (SSL_SetCertificateCompressionAlgorithm (model, compression) != SECSuccess)
         return SECFailure;
     }
@@ -576,13 +679,16 @@ nss_set_firefox_h1_model (PRFileDesc *model)
     if (SSL_CipherPrefSet (model, implemented[i], PR_FALSE) != SECSuccess)
       return SECFailure;
 
-  for (i = 0; i < countof (firefox_h1_ciphers); i++)
-    if (SSL_CipherPrefSet (model, firefox_h1_ciphers[i], PR_TRUE) != SECSuccess)
+  for (i = 0; ciphers[i]; i++)
+    if (SSL_CipherPrefSet (model, ciphers[i], PR_TRUE) != SECSuccess)
       return SECFailure;
 
-  for (i = 0; i < countof (firefox_h1_options); i++)
-    if (SSL_OptionSet (model, firefox_h1_options[i].option,
-                       firefox_h1_options[i].value) != SECSuccess)
+  /* Check if ciphers are applied in the right order. */
+  if (SSL_CipherSuiteOrderSet (model, ciphers, i) != SECSuccess)
+    return SECFailure;
+
+  for (i = 0; options[i].option; i++)
+    if (SSL_OptionSet (model, options[i].option, options[i].value) != SECSuccess)
       return SECFailure;
 
   return SECSuccess;
@@ -600,6 +706,32 @@ nss_set_firefox_h1_handle (PRFileDesc *handle)
 #endif
 
 bool
+ssl_check_impersonate (void)
+{
+#if !NSS_SUPPORTS_FIREFOX_H1
+  fprintf (stderr, _("ERROR: --tls-impersonate=%s is not supported by this NSS build.\n"),
+           opt.tls_impersonate);
+  return false;
+#elif !defined(SSL_WGET_LEGACY_GREASE_ECH_PADDING)
+  int major = atoi (opt.tls_impersonate + strlen ("firefox"));
+
+  /* The patch for newer NSS versions is required to use the old GREASE ECH
+     padding. If SSL_WGET_LEGACY_GREASE_ECH_PADDING is not defined, the
+     patch is not applied, which means NSS 3.127 and newer are not supported
+     for Firefox major versions below 155. */
+  bool new_padding = NSS_VersionCheck ("3.127");
+  if ((major < 155 && new_padding)
+      || (major >= 155 && !new_padding))
+    {
+      fprintf (stderr, _("This NSS version cannot set the ECH padding for %s.\n"),
+               opt.tls_impersonate);
+      return false;
+    }
+#endif
+  return true;
+}
+
+bool
 ssl_init (void)
 {
   DIR *ca_dir;
@@ -612,16 +744,6 @@ ssl_init (void)
 
   if (nss.ssl_initialized)
     return true;
-
-#if !NSS_SUPPORTS_FIREFOX_H1
-  if (opt.tls_impersonate)
-    {
-      logprintf (LOG_NOTQUIET,
-                 _("ERROR: --tls-impersonate=%s is not supported by this NSS build.\n"),
-                 opt.tls_impersonate);
-      return false;
-    }
-#endif
 
   if (!nss.nspr_initialized)
     {

@@ -1,0 +1,78 @@
+--- a/lib/ssl/ssl.h
++++ b/lib/ssl/ssl.h
+@@ -388,4 +388,8 @@
+  */
+ #define SSL_DB_LOAD_CERTIFICATE_CHAIN 44
++
++/* Use ECH padding from before NSS version 3.127 for Firefox
++   versions before 155. */
++#define SSL_WGET_LEGACY_GREASE_ECH_PADDING (-148)
+
+ #ifdef SSL_DEPRECATED_FUNCTION
+--- a/lib/ssl/sslimpl.h
++++ b/lib/ssl/sslimpl.h
+@@ -310,4 +310,5 @@
+     unsigned int suppressEndOfEarlyData : 1;
+     unsigned int enableTls13GreaseEch : 1;
++    unsigned int legacyGreaseEchPadding : 1;
+     unsigned int enableTls13BackendEch : 1;
+     unsigned int callExtensionWriterOnEchInner : 1;
+--- a/lib/ssl/sslsock.c
++++ b/lib/ssl/sslsock.c
+@@ -1035,4 +1035,8 @@
+             break;
+
++        case SSL_WGET_LEGACY_GREASE_ECH_PADDING:
++            ss->opt.legacyGreaseEchPadding = val;
++            break;
++
+         case SSL_DB_LOAD_CERTIFICATE_CHAIN:
+             ss->opt.dbLoadCertChain = val;
+@@ -1201,4 +1205,7 @@
+         case SSL_ENABLE_CH_EXTENSION_PERMUTATION:
+             val = ss->opt.enableChXtnPermutation;
++            break;
++        case SSL_WGET_LEGACY_GREASE_ECH_PADDING:
++            val = ss->opt.legacyGreaseEchPadding;
+             break;
+         case SSL_DB_LOAD_CERTIFICATE_CHAIN:
+--- a/lib/ssl/tls13ech.c
++++ b/lib/ssl/tls13ech.c
+@@ -1623,5 +1623,6 @@
+
+ SECStatus
+-tls13_PadChInner(sslBuffer *chInner, uint8_t maxNameLen, uint8_t serverNameLen)
++tls13_PadChInner(sslBuffer *chInner, uint8_t maxNameLen, uint8_t serverNameLen,
++                 PRBool legacyPadding)
+ {
+     SECStatus rv;
+@@ -1636,6 +1637,11 @@
+      * bytes of padding, where L is the length of the EncodedClientHelloInner
+      * with all the padding computed so far. */
+-    unsigned int roundingPaddingLen =
+-        31 - ((SSL_BUFFER_LEN(chInner) + namePaddingLen - 1) % 32);
++    unsigned int length = SSL_BUFFER_LEN(chInner) + namePaddingLen;
++    unsigned int roundingPaddingLen;
++    if (legacyPadding) {
++        roundingPaddingLen = 31 - (length % 32);
++    } else {
++        roundingPaddingLen = 31 - ((length - 1) % 32);
++    }
+     unsigned int totalPaddingLen = namePaddingLen + roundingPaddingLen;
+     PORT_Assert(totalPaddingLen < sizeof(padding));
+@@ -1799,5 +1805,6 @@
+
+     /* We are using ECH so SNI must have been included */
+-    rv = tls13_PadChInner(&encodedChInner, cfg->contents.maxNameLen, strlen(ss->url));
++    rv = tls13_PadChInner(&encodedChInner, cfg->contents.maxNameLen, strlen(ss->url),
++                          ss->opt.legacyGreaseEchPadding);
+     if (rv != SECSuccess) {
+         goto loser;
+@@ -2192,5 +2199,6 @@
+         goto loser; /* Code set */
+     }
+-    rv = tls13_PadChInner(&encodedCh, ss->ssl3.hs.greaseEchSize, strlen(ss->url));
++    rv = tls13_PadChInner(&encodedCh, ss->ssl3.hs.greaseEchSize, strlen(ss->url),
++                          ss->opt.legacyGreaseEchPadding);
+     if (rv != SECSuccess) {
+         goto loser; /* Code set */

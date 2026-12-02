@@ -53,6 +53,9 @@ as that of the covered work.  */
 #include "convert.h"
 #include "spider.h"
 #include "http.h"               /* for save_cookies */
+#ifdef HAVE_LIBNSS
+# include "ssl.h"
+#endif
 #include "hsts.h"               /* for initializing hsts_store to NULL */
 #include "ptimer.h"
 #include "luahooks.h"
@@ -939,12 +942,13 @@ HTTP options:\n"),
     N_("\
        --save-headers              save the HTTP headers to file\n"),
     N_("\
-       --http-impersonate=PROFILE  impersonate HTTP headers, currently firefox148-h1\n"),
+       --http-impersonate=PROFILE  impersonate HTTP headers, PROFILE can be\n\
+                                     firefox148-h1 to firefox161-h1\n"),
 #ifdef HAVE_LIBNSS
     N_("\
-       --impersonate=PROFILE       impersonate HTTP headers and TLS, currently firefox148-h1\n"),
+       --impersonate=PROFILE       use the same PROFILE for HTTP headers and TLS\n"),
     N_("\
-       --tls-impersonate=NAME      impersonate a TLS client fingerprint, currently firefox148-h1\n"),
+       --tls-impersonate=PROFILE   impersonate the TLS client fingerprint for PROFILE\n"),
 #endif
     N_("\
   -U,  --user-agent=AGENT          identify as AGENT instead of Wget/VERSION\n"),
@@ -1878,6 +1882,9 @@ main (int argc, char **argv)
           print_usage (1);
           exit (WGET_EXIT_GENERIC_ERROR);
         }
+
+      if (!ssl_check_impersonate ())
+        exit (WGET_EXIT_PARSE_ERROR);
     }
 #endif
 

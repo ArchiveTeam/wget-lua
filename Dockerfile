@@ -6,28 +6,29 @@ RUN set -eux \
  && case $TLSTYPE in \
       openssl) SSLPKG='libssl-dev' ;; \
       gnutls) SSLPKG='libgnutls28-dev' ;; \
-      nss) SSLPKG='gyp libnspr4-dev libsqlite3-dev nss-plugin-pem ninja-build' ;; \
+      nss) SSLPKG='gyp libsqlite3-dev nss-plugin-pem ninja-build' ;; \
       *) echo "Unknown TLSTYPE ${TLSTYPE}"; exit 1 ;; \
     esac \
  && DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt-get -qqy --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io update \
  && DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt-get -qqy --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io install ${SSLPKG} build-essential bzip2 bash rsync zlib1g-dev cmake autoconf autoconf-archive flex automake gettext libidn-dev autopoint texinfo gperf ca-certificates wget git pkg-config libpsl-dev libidn2-dev libluajit-5.1-dev libgpgme-dev libpcre2-dev
+COPY patches/nss-3.134/ /tmp/nss-patches/
 RUN set -eux \
  && cd /tmp \
  && if [ $TLSTYPE = nss ]; then \
-      wget https://github.com/nss-dev/nss/archive/refs/tags/NSS_3_121_RTM.tar.gz; \
-      echo 'b88d4af0f00186d2542c86cf17a2031f6cca6b9fb31cb64a305589ee1ca4fe8b  NSS_3_121_RTM.tar.gz' | sha256sum --check; \
-      tar xf NSS_3_121_RTM.tar.gz; \
-      cd nss-NSS_3_121_RTM; \
-      ./build.sh -o --disable-tests --system-sqlite --system-nspr; \
+      wget https://archive.mozilla.org/pub/security/nss/releases/NSS_3_134_RTM/src/nss-3.134-with-nspr-4.41.tar.gz; \
+      echo 'd37c4871ec83d72f5b98450458d09eb57e068a0b148a7f7cf5f6fa928af9664f  nss-3.134-with-nspr-4.41.tar.gz' | sha256sum --check; \
+      tar xf nss-3.134-with-nspr-4.41.tar.gz; \
+      cd nss-3.134/nss; \
+      for patch_file in /tmp/nss-patches/*.patch; do \
+        patch -p1 < "$patch_file" || exit 1; \
+      done; \
+      ./build.sh -o --disable-tests --system-sqlite; \
       mkdir -p /usr/local/include/nss /usr/local/include/nspr; \
       cp -a ../dist/public/nss/. /usr/local/include/nss/; \
-      cp -a /usr/include/nspr/. /usr/local/include/nspr/; \
+      cp -a ../dist/Release/include/nspr/. /usr/local/include/nspr/; \
       rm -f ../dist/Release/lib/*.TOC; \
-      cp -a ../dist/Release/lib/* /usr/local/lib/; \
+      cp -a ../dist/Release/lib/lib* /usr/local/lib/; \
       cp -a /usr/lib/x86_64-linux-gnu/nss/libnsspem.so* /usr/local/lib/; \
-      cp -a /lib/x86_64-linux-gnu/libnspr4.so* /usr/local/lib/; \
-      cp -a /lib/x86_64-linux-gnu/libplc4.so* /usr/local/lib/; \
-      cp -a /lib/x86_64-linux-gnu/libplds4.so* /usr/local/lib/; \
     fi
 RUN cd /tmp \
  && wget https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz -O brotli-1.2.1.tar.gz \
