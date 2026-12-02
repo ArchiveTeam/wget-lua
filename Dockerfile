@@ -65,11 +65,13 @@ RUN cd /tmp \
  && make install
 RUN ldconfig
 COPY . /tmp/wget
+ARG GNULIB_URL=https://github.com/coreutils/gnulib.git
 RUN cd /tmp/wget \
  && case $TLSTYPE in \
       nss) CONFOPT='--with-libnss-prefix=/usr/local' ;; \
       *) CONFOPT= ;; \
     esac \
+ && git config --global "url.${GNULIB_URL}.insteadOf" https://git.savannah.gnu.org/git/gnulib.git \
  && ./bootstrap \
  && ./configure --with-ssl=$TLSTYPE $CONFOPT --with-cares --disable-nls \
  && make -j $(nproc) \
