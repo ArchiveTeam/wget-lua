@@ -10,7 +10,7 @@ RUN set -eux \
       *) echo "Unknown TLSTYPE ${TLSTYPE}"; exit 1 ;; \
     esac \
  && DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt-get -qqy --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io update \
- && DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt-get -qqy --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io install ${SSLPKG} build-essential bzip2 bash rsync zlib1g-dev cmake autoconf autoconf-archive flex automake gettext libidn-dev autopoint texinfo gperf ca-certificates wget git pkg-config libpsl-dev libidn2-dev libluajit-5.1-dev libgpgme-dev libpcre2-dev
+ && DEBIAN_FRONTEND=noninteractive DEBIAN_PRIORITY=critical apt-get -qqy --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-unsafe-io install ${SSLPKG} build-essential bzip2 bash rsync zlib1g-dev cmake autoconf autoconf-archive flex automake gettext libidn-dev autopoint texinfo gperf ca-certificates wget git pkg-config libpsl-dev libidn2-dev libgpgme-dev libpcre2-dev
 COPY patches/nss-3.134/ /tmp/nss-patches/
 RUN set -eux \
  && cd /tmp \
@@ -63,6 +63,13 @@ RUN cd /tmp \
  && ./configure --disable-tests \
  && make \
  && make install
+RUN cd /tmp \
+ && wget https://github.com/LuaJIT/LuaJIT/archive/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180.tar.gz -O luajit.tar.gz \
+ && echo 'f3d3ac2702e8fac5e7db30d8ac8092e5180113f769d6f5ae0ac88d1f79c2ae9e  luajit.tar.gz' | sha256sum --check \
+ && tar xf luajit.tar.gz \
+ && cd LuaJIT-b82d612fe6d4d9901e63cb9fb9d7ddd201b03180 \
+ && make install PREFIX=/usr INSTALL_LJLIBD=/usr/local/lib/luajit-2.1 \
+ && cp -a /usr/lib/libluajit-5.1.so* /usr/local/lib/
 RUN ldconfig
 COPY . /tmp/wget
 ARG GNULIB_URL=https://github.com/coreutils/gnulib.git
